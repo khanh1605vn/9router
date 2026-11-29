@@ -46,6 +46,9 @@ export const DEFAULT_SETTINGS = {
   signCalming: true,
   signCrossing: false, // vạch qua đường rất dày ở đô thị nên mặc định tắt
   signInfo: true,
+  // Biển báo trên tuyến (js/routescanctl.js): tải dữ liệu đường dọc tuyến khi chọn đường; hiện biển trên tuyến lên bản đồ
+  routeScan: true,
+  routeSignsMap: true,
   // Kết nối với ô tô
   obdUseSpeed: true, // dùng tốc độ do xe báo khi có
   obdAutoSerial: false, // tự mở lại bộ OBD Bluetooth thường đã dùng lần trước

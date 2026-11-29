@@ -53,6 +53,8 @@ const LINES = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   settings:
     '<path d="M4 7h9M19 7h1M4 12h2M12 12h8M4 17h10M20 17h0"/><circle cx="16" cy="7" r="2.3"/><circle cx="9" cy="12" r="2.3"/><circle cx="17" cy="17" r="2.3"/>',
+  // Biển tròn trên cột (Biển báo trên tuyến): khác hẳn hình tam giác của nút Báo cáo.
+  signpost: '<circle cx="12" cy="8.5" r="5.5"/><path d="M9.2 8.5h5.6M12 14v7.5M8.5 21.5h7"/>',
   list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" stroke-width="2.6"/>',
   locate: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/>',
   navigate: '<path d="M12 3l7 17-7-4-7 4 7-17z"/>',

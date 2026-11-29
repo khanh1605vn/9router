@@ -626,15 +626,88 @@ async function dbGet(key) {
   });
 }
 
+// ---- Giới hạn bộ đệm trên máy ----
+// Bản ghi mục lục nằm cùng kho (khoá không bao giờ trùng khoá ô "x:y"): khoá ô → lúc tải (t). Nhờ nó bỏ được ô cũ mà
+// không phải đọc các bản ghi ô (mỗi bản tới hơn 1 MB). Định dạng bản ghi ô không đổi (CACHE_VERSION giữ nguyên).
+export const CACHE_INDEX_KEY = '~index';
+export const STORE_MAX_CELLS = 400; // số ô tối đa lưu trên máy (dữ liệu quanh xe và dọc tuyến chung một kho)
+export const STORE_MAX_AGE = 60 * 24 * 3600e3; // ô không được tải lại trong chừng này (ms) thì bỏ khỏi máy
+
+/**
+ * Các ô cần bỏ khỏi bộ đệm trên máy để còn tối đa maxCells ô, không ô nào quá maxAge (theo lúc tải): bỏ ô cũ nhất
+ * trước, không bao giờ bỏ ô keep (ô vừa ghi). cells: { khoá ô: t }.
+ */
+export function pruneKeys(cells, keep, now, { maxCells = STORE_MAX_CELLS, maxAge = STORE_MAX_AGE } = {}) {
+  const list = Object.entries(cells || {})
+    .filter(([k]) => k !== keep)
+    .sort((a, b) => (a[1] || 0) - (b[1] || 0));
+  const out = [];
+  let left = list.length + (keep != null && cells && keep in cells ? 1 : 0);
+  for (const [k, t] of list) {
+    const old = !(now - (t || 0) < maxAge) && (t || 0) <= now; // đồng hồ máy bị chỉnh lùi (t ở tương lai): không bỏ
+    if (left > maxCells || old) {
+      out.push(k);
+      left--;
+    }
+  }
+  return out;
+}
+
+/**
+ * Ghi một bản ghi ô; xong (đã ghi hẳn vào IndexedDB, hoặc lỗi) mới trả về true/false, để nơi khác đọc lại được ngay.
+ * Cùng một giao dịch: cập nhật mục lục và bỏ các ô quá cũ hay vượt STORE_MAX_CELLS (pruneKeys). Mục lục hỏng thì vẫn
+ * ghi được ô (chỉ không bỏ được ô cũ). Lần đầu chưa có mục lục: dựng từ danh sách khoá đang có (lúc tải chưa biết, tính
+ * là bây giờ).
+ */
 async function dbPut(record) {
   const db = await openDb();
-  if (!db) return;
-  try {
-    db.transaction('cells', 'readwrite').objectStore('cells').put(record);
-  } catch {
-    /* bỏ qua */
-  }
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('cells', 'readwrite');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+      const st = tx.objectStore('cells');
+      st.put(record);
+      const now = Date.now();
+      const soft = (req, fn) => {
+        req.onsuccess = () => {
+          try {
+            fn(req.result);
+          } catch {
+            /* mục lục hỏng: bỏ qua, vẫn giữ bản ghi ô */
+          }
+        };
+        req.onerror = (e) => e.preventDefault(); // lỗi của mục lục không huỷ việc ghi ô
+      };
+      const finish = (idx) => {
+        idx.cells[record.key] = record.t ?? now;
+        for (const k of pruneKeys(idx.cells, record.key, now)) {
+          soft(st.delete(k), () => {});
+          delete idx.cells[k];
+        }
+        soft(st.put(idx), () => {});
+      };
+      soft(st.get(CACHE_INDEX_KEY), (idx) => {
+        if (idx && idx.cells && typeof idx.cells === 'object') return finish(idx);
+        const fresh = { key: CACHE_INDEX_KEY, cells: {} };
+        if (typeof st.getAllKeys !== 'function') return finish(fresh);
+        soft(st.getAllKeys(), (keys) => {
+          for (const k of keys || []) if (k !== CACHE_INDEX_KEY) fresh.cells[k] = now;
+          finish(fresh);
+        });
+      });
+    } catch {
+      resolve(false);
+    }
+  });
 }
+
+/** Đọc bản ghi một ô đã lưu trên máy (IndexedDB) hoặc null. Dùng được cả trong worker. */
+export const readCachedCell = (key) => (key === CACHE_INDEX_KEY ? Promise.resolve(null) : dbGet(key));
+/** Ghi bản ghi một ô vào IndexedDB (cùng định dạng, cùng kho với RoadData); trả về true khi đã ghi xong. */
+export const writeCachedCell = (record) => dbPut(record);
 
 export async function clearRoadCache() {
   const db = await openDb();
@@ -646,14 +719,14 @@ export async function clearRoadCache() {
   }
 }
 
-const IDB_CACHE = { get: dbGet, put: dbPut };
+const IDB_CACHE = { get: readCachedCell, put: dbPut };
 
 /**
  * Ô trong bộ nhớ cần tải lại chưa: 'stale' (bản ghi kiểu cũ hoặc quá 7 ngày: tải lại như trước), 'aging' (đúng phiên
  * bản, quá REFRESH_AGE: làm mới ngầm) hoặc null (còn mới). Đồng hồ máy bị chỉnh lùi (t ở tương lai) thì coi như vừa tải
  * quá hạn làm mới, để không giữ mãi một bản ghi không bao giờ "đủ cũ".
  */
-function refreshDue(rec, now) {
+export function refreshDue(rec, now) {
   if (rec.v !== CACHE_VERSION) return 'stale';
   const age = now - rec.t;
   if (age >= TTL) return 'stale';
@@ -675,6 +748,69 @@ function acceptRefresh(prev, data) {
 /** Mặc định: navigator.onLine (false chắc chắn là mất mạng; true chưa chắc có mạng, nên chỉ dùng để bỏ qua). */
 const defaultOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
+/**
+ * Tải một ô từ Overpass, thử lần lượt các máy chủ bắt đầu từ máy chủ số `start` (xoay vòng OVERPASS_ENDPOINTS), mỗi
+ * máy chủ tối đa REQUEST_TIMEOUT. Dùng chung cho lượt tải của RoadData và cho việc quét biển dọc tuyến (cùng cách xoay
+ * máy chủ, cùng bước kiểm tra), nên hai đường tải không bao giờ khác nhau về luật.
+ * @param opts { fetch, start: chỉ số máy chủ thử trước, prev: () → bản ghi đang có của ô (để không nhận bản cũ hơn,
+ *               acceptRefresh) hoặc null, signal: huỷ hẳn (chỉ khi rời trang) }
+ * @returns { record, index (máy chủ đã trả lời), bytes (độ dài chữ của câu trả lời, 0 nếu không đo được) }; mọi máy
+ *          chủ đều hỏng thì ném lỗi.
+ */
+export async function downloadCell(cx, cy, { fetch: fetchImpl, start = 0, prev = () => null, signal = null } = {}) {
+  const key = cellKey(cx, cy);
+  const body = `data=${encodeURIComponent(buildQuery(cx, cy))}`;
+  for (let attempt = 0; attempt < OVERPASS_ENDPOINTS.length; attempt++) {
+    if (signal?.aborted) break;
+    const index = (start + attempt) % OVERPASS_ENDPOINTS.length;
+    const url = OVERPASS_ENDPOINTS[index];
+    // Máy chủ treo thì bỏ sau 70 giây để còn thử máy chủ kế tiếp.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
+    const onAbort = () => ctrl.abort();
+    signal?.addEventListener?.('abort', onAbort);
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // Đọc thành chữ khi được để biết cỡ câu trả lời (giới hạn dung lượng mỗi ngày của việc quét tuyến).
+      let json;
+      let bytes = 0;
+      if (typeof res.text === 'function') {
+        const text = await res.text();
+        bytes = text.length;
+        json = JSON.parse(text);
+      } else json = await res.json();
+      const failure = overpassFailure(json);
+      if (failure) throw new Error(failure); // dữ liệu thiếu: không dùng, không lưu
+      const data = parseOverpass(json);
+      const old = prev();
+      if (old && !acceptRefresh(old, data)) throw new Error('older or empty'); // thử máy chủ khác, giữ bản đang có
+      const record = {
+        key,
+        v: CACHE_VERSION,
+        t: Date.now(),
+        base: data.base,
+        ways: data.ways,
+        points: data.points,
+        feats: data.feats,
+        restr: data.restr,
+      };
+      return { record, index, bytes };
+    } catch {
+      /* thử máy chủ kế tiếp */
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    }
+  }
+  throw new Error('Overpass: mọi máy chủ đều không trả lời được');
+}
+
 /** Thứ tự ô khi tra cứu: ô đúng phiên bản bộ đệm trước, rồi tới ô tải gần đây hơn (cùng mức thì giữ thứ tự cũ). */
 const fresher = (a, b) => (a.v === CACHE_VERSION ? 0 : 1) - (b.v === CACHE_VERSION ? 0 : 1) || b.t - a.t;
 
@@ -687,10 +823,12 @@ export class RoadData {
    * @param cache      { get(key) → Promise<bản ghi|null>, put(bản ghi) } thay cho IndexedDB (kiểm thử)
    * @param online     () → false khi chắc chắn mất mạng (mặc định navigator.onLine): khi đó không làm mới ô đã có
    */
-  constructor({ fetchImpl, cache, online } = {}) {
+  constructor({ fetchImpl, cache, online, maxCells = MAX_CELLS } = {}) {
     this.fetch = fetchImpl || ((...a) => fetch(...a));
     this.cache = cache || IDB_CACHE;
     this.online = online || defaultOnline;
+    this.maxCells = Math.max(1, maxCells); // số ô giữ trong bộ nhớ (ô cũ nhất bị bỏ, vẫn còn trong bộ đệm trên máy)
+    this.storedListeners = new Set(); // onStored: ô vừa tải từ mạng đã ghi xong vào bộ đệm trên máy
     this.cells = new Map(); // key → { ways, points, feats, restr, base, v, t, grid, vertices, featGrid, restrFrom, used }
     this.reading = new Map(); // ô đang đọc từ bộ đệm trên máy
     this.cacheChecked = new Set(); // ô đã đọc bộ đệm xong (kể cả khi không có bản ghi)
@@ -712,6 +850,106 @@ export class RoadData {
     for (const fn of this.listeners) fn(this);
   }
 
+  // Mốc "dùng gần nhất" luôn tăng (hai ô dùng trong cùng một mili giây vẫn có thứ tự), để touch() giữ đúng ô cần giữ.
+  #tick = 0;
+  #stamp() {
+    this.#tick = Math.max(this.#tick + 1, Date.now());
+    return this.#tick;
+  }
+
+  /** Báo khi một ô do lớp này tải từ mạng đã ghi xong vào bộ đệm trên máy: fn(key). Trả về hàm huỷ. */
+  onStored(fn) {
+    this.storedListeners.add(fn);
+    return () => this.storedListeners.delete(fn);
+  }
+
+  /** Bỏ một ô khỏi bộ nhớ (bộ đệm trên máy giữ nguyên); lần sau cần tới thì đọc lại bộ đệm. */
+  forget(key) {
+    if (!this.cells.delete(key)) return false;
+    this.cacheChecked.delete(key);
+    this.#near.clear();
+    return true;
+  }
+
+  /** Đánh dấu các ô này vừa được dùng, để lần thêm ô sau không bỏ chúng khỏi bộ nhớ. */
+  touch(keys) {
+    for (const key of keys) {
+      const cell = this.cells.get(key);
+      if (cell) cell.used = this.#stamp();
+    }
+  }
+
+  /**
+   * Giữ chỗ một lượt tải Overpass của nơi khác (quét biển dọc tuyến) trong cùng hàng `pending`: lượt tải quanh xe đếm cả
+   * lượt này (không vượt hai truy vấn cùng lúc) và không bao giờ gửi truy vấn thứ hai cho cùng ô. Trả về false khi ô
+   * này đang được đọc hay tải.
+   */
+  reserve(key, job) {
+    if (this.pending.has(key) || this.reading.has(key)) return false;
+    const done = Promise.resolve(job).then(
+      () => {},
+      () => {}
+    );
+    this.pending.set(key, done);
+    done.then(() => {
+      if (this.pending.get(key) === done) this.pending.delete(key);
+    });
+    return true;
+  }
+
+  /**
+   * Một ô vừa được nơi khác ghi vào bộ đệm trên máy. Ô đang có trong bộ nhớ thì đọc lại bản mới (thay tại chỗ, không
+   * làm rơi ô nào khác); ô chưa có thì chỉ quên lần đọc bộ đệm trước, để lần sau cần tới thì đọc bộ đệm chứ không tải lại.
+   */
+  async adoptStored(key) {
+    if (!this.cells.has(key)) {
+      this.cacheChecked.delete(key);
+      return false;
+    }
+    const rec = await this.#readCache(key);
+    const cur = this.cells.get(key);
+    if (!rec || !cur || !(rec.v === CACHE_VERSION && (cur.v !== CACHE_VERSION || rec.t > cur.t))) return false;
+    if (!acceptRefresh(cur, rec)) return false;
+    this.setCell(key, rec);
+    this.failedAt.delete(key);
+    this.status = 'ready';
+    this.#emit();
+    return true;
+  }
+
+  /**
+   * Tải một ô cho việc quét tuyến khi không có worker: cùng cách xoay máy chủ và kiểm tra như lượt tải thường, ghi vào
+   * bộ đệm trên máy; chỉ đưa vào bộ nhớ khi ô đã có ở đó (không làm rơi ô quanh xe). Bên gọi tự giữ chỗ (reserve).
+   * @returns { ok, index, bytes }
+   */
+  async scanCell(cx, cy, { prev = null } = {}) {
+    const key = cellKey(cx, cy);
+    try {
+      const { record, index, bytes } = await downloadCell(cx, cy, {
+        fetch: this.fetch,
+        start: this.endpoint,
+        prev: () => this.cells.get(key) || prev,
+      });
+      this.endpoint = index;
+      const stored = await this.#writeCache(record);
+      if (!stored) {
+        // Tải được nhưng không ghi được vào bộ nhớ máy (thường là bộ nhớ đầy): báo riêng, không phải lỗi mạng.
+        if (this.cells.has(key)) this.setCell(key, record);
+        return { ok: false, reason: 'store', index, bytes, record: null };
+      }
+      if (this.cells.has(key)) {
+        this.setCell(key, record);
+        this.status = 'ready';
+        this.#emit();
+      } else this.cacheChecked.delete(key);
+      this.failedAt.delete(key);
+      return { ok: true, index, bytes, record };
+    } catch {
+      this.failedAt.set(key, Date.now());
+      return { ok: false, index: this.endpoint, bytes: 0, record: null };
+    }
+  }
+
   /** Đưa trực tiếp dữ liệu một ô vào bộ nhớ (dùng khi đọc từ bộ đệm và khi kiểm thử). */
   setCell(key, data) {
     const ways = data.ways || [];
@@ -730,9 +968,9 @@ export class RoadData {
       vertices: buildVertexIndex(ways),
       featGrid: buildFeatGrid(feats),
       restrFrom: groupRestrictions(restr),
-      used: Date.now(),
+      used: this.#stamp(),
     });
-    if (this.cells.size > MAX_CELLS) {
+    if (this.cells.size > this.maxCells) {
       const oldest = [...this.cells.entries()].sort((a, b) => a[1].used - b[1].used)[0];
       this.cells.delete(oldest[0]);
       this.cacheChecked.delete(oldest[0]); // quay lại ô này thì đọc bộ đệm trước
@@ -748,13 +986,26 @@ export class RoadData {
     }
   }
 
-  #writeCache(record) {
+  /** Ghi bộ đệm; trả về Promise xong khi đã ghi (không bao giờ ném lỗi): false khi không ghi được. */
+  async #writeCache(record) {
     try {
-      const p = this.cache.put(record);
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      return (await this.cache.put(record)) !== false;
     } catch {
-      /* bỏ qua */
+      return false;
     }
+  }
+
+  /** Ghi bộ đệm rồi báo onStored (lượt tải thường). */
+  #store(record) {
+    this.#writeCache(record).then(() => {
+      for (const fn of this.storedListeners) {
+        try {
+          fn(record.key);
+        } catch {
+          /* bên nghe lỗi không ảnh hưởng tới việc tải */
+        }
+      }
+    });
   }
 
   /** Đọc ô từ bộ đệm trên máy, rồi tải từ mạng nếu không có bản ghi hoặc bản ghi đã cũ. */
@@ -772,51 +1023,22 @@ export class RoadData {
 
   async #fetchCell(cx, cy) {
     const key = cellKey(cx, cy);
-    const body = `data=${encodeURIComponent(buildQuery(cx, cy))}`;
-    // Đọc một lần: lượt tải chạy song song có thể đổi this.endpoint trong lúc chờ.
-    const start = this.endpoint;
-    for (let attempt = 0; attempt < OVERPASS_ENDPOINTS.length; attempt++) {
-      const index = (start + attempt) % OVERPASS_ENDPOINTS.length;
-      const url = OVERPASS_ENDPOINTS[index];
-      // Máy chủ treo thì bỏ sau 70 giây để còn thử máy chủ kế tiếp.
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
-      try {
-        const res = await this.fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-          signal: ctrl.signal,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        const failure = overpassFailure(json);
-        if (failure) throw new Error(failure); // dữ liệu thiếu: không dùng, không lưu
-        const data = parseOverpass(json);
-        const prev = this.cells.get(key);
-        if (prev && !acceptRefresh(prev, data)) throw new Error('older or empty'); // thử máy chủ khác, giữ bản đang có
-        this.endpoint = index;
-        const record = {
-          key,
-          v: CACHE_VERSION,
-          t: Date.now(),
-          base: data.base,
-          ways: data.ways,
-          points: data.points,
-          feats: data.feats,
-          restr: data.restr,
-        };
-        this.setCell(key, record);
-        this.#writeCache(record);
-        this.failedAt.delete(key);
-        this.status = 'ready';
-        this.#emit();
-        return;
-      } catch {
-        /* thử máy chủ kế tiếp */
-      } finally {
-        clearTimeout(timer);
-      }
+    try {
+      // Đọc this.endpoint một lần: lượt tải chạy song song có thể đổi nó trong lúc chờ.
+      const { record, index } = await downloadCell(cx, cy, {
+        fetch: this.fetch,
+        start: this.endpoint,
+        prev: () => this.cells.get(key),
+      });
+      this.endpoint = index;
+      this.setCell(key, record);
+      this.#store(record);
+      this.failedAt.delete(key);
+      this.status = 'ready';
+      this.#emit();
+      return;
+    } catch {
+      /* mọi máy chủ đều hỏng */
     }
     this.failedAt.set(key, Date.now());
     this.status = this.cells.has(key) ? 'ready' : 'error';
@@ -829,7 +1051,7 @@ export class RoadData {
     const now = Date.now();
     let due = null;
     if (cell) {
-      cell.used = now;
+      cell.used = this.#stamp();
       due = refreshDue(cell, now);
       if (!due) return;
       // Dữ liệu đang có (dù cũ bao lâu) vẫn được dùng trong lúc chờ tải lại; tải xong thì thay vào ngay (setCell).

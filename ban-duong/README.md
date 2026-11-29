@@ -12,6 +12,7 @@ Thư mục này là một ứng dụng tĩnh độc lập: không cần build, k
 - **Dẫn đường từng chặng bằng giọng nói tiếng Việt**: nhắc trước khi rẽ ở ba mốc khoảng cách, biển chỉ dẫn lớn trên màn hình, giờ đến dự kiến, tự tìm lại đường khi đi lệch.
 - **Tốc độ**: đồng hồ tốc độ, biển giới hạn tốc độ của đoạn đường đang đi, cảnh báo bằng màu, tiếng bíp và lời nói khi chạy quá; tự đặt tốc độ tối đa cho đoạn đường chưa có dữ liệu. Đang lái mà hơn 5 giây không có vị trí GPS mới (và cũng không có tốc độ từ xe) thì đồng hồ hiện dấu “–” thay vì giữ số cũ.
 - **Báo trước biển báo phía trước** (khoảng 100–200 m): đèn tín hiệu, biển dừng, nhường đường, vòng xuyến, cấm rẽ, cấm đi ngược chiều, đổi giới hạn tốc độ, gờ giảm tốc, đường ngang đường sắt, chỗ ngoặt nguy hiểm… Hiện trên thanh vàng giống cảnh báo camera, kèm hình biển; bấm vào để xem chi tiết. Xem [cách hoạt động và giới hạn](#báo-trước-biển-báo).
+- **Biển báo trên tuyến**: khi chọn đường, xét cả tuyến xem có biển báo, camera, giới hạn tốc độ nào, ghi tóm tắt trên thẻ tuyến, liệt kê theo thứ tự trên đường và hiện lên bản đồ; dữ liệu dọc tuyến được tải trước để dùng được khi mất mạng. Xem [Biển báo trên tuyến](#biển-báo-trên-tuyến).
 - **Cảnh báo điểm phía trước**: camera bắn tốc độ, đoạn đo tốc độ trung bình, camera đèn đỏ, camera giám sát, điểm kiểm soát tải trọng hoặc chiều cao xe, trạm thu phí. Camera có ghi chiều trên bản đồ không bị báo cho chiều bên kia. Vị trí camera ở Việt Nam phần lớn không có trên bản đồ mở, xem [giới hạn](#báo-trước-biển-báo).
 - **Kết nối với ô tô** qua bộ đọc OBD-II Bluetooth (ELM327): lấy tốc độ của xe (vẫn chạy khi mất GPS trong hầm), vòng tua, nhiệt độ nước làm mát, điện áp; nhắc khi máy quá nóng hoặc điện áp thấp; đọc mã lỗi động cơ. Xem [hướng dẫn](#kết-nối-bộ-obd).
 - **Giao diện màn hình ô tô**: bố cục ngang cho màn hình Android trên xe (cũng tự bật khi điện thoại đủ rộng xoay ngang), chữ và nút lớn hơn.
@@ -155,6 +156,70 @@ Giới hạn cần biết:
 - Khi đang dẫn đường, ứng dụng không báo “cấm đi ngược chiều” cho chính tuyến đang đi; cảnh báo này chỉ có khi lái tự do.
 - Tên biển theo QCVN 41:2024/BGTVT lấy từ nguồn thứ cấp; hình biển trong ứng dụng là hình vẽ giản lược, không phải bản sao hình gốc.
 - **Luôn tuân theo biển báo và hiệu lệnh thực tế trên đường.**
+
+## Biển báo trên tuyến
+
+Khi chọn đường, ứng dụng xét cả tuyến xem có những biển báo, camera và giới hạn tốc độ nào, rồi thêm chúng vào danh
+sách và lên bản đồ.
+
+- **Cách dùng**: tìm điểm đến, bấm **Chỉ đường**. Mỗi thẻ tuyến có thêm một dòng, ví dụ “Trên tuyến: 3 camera · 12 biển ·
+  giới hạn 40–80 km/h” (đang tải thì kèm “đang quét 40%”). Bấm **Biển báo trên tuyến** dưới các thẻ để xem danh sách theo
+  thứ tự trên đường, lọc theo Camera, Tốc độ, Biển cấm. Chạm một dòng để xem chỗ đó trên bản đồ. Khi đang dẫn đường, bảng
+  dưới có thêm một hàng riêng “Tiếp theo 350 m: …” (hình biển tròn trên cột, khác nút **Báo cáo**); chạm vào để mở lại danh
+  sách (khoảng cách tính từ xe, mục đã qua được ẩn, mục kế tiếp có chữ “Tiếp theo”). Xe đang chạy thì danh sách chỉ để
+  xem, không chạm được. Tuyến có hơn 600 mục thì bảng và bản đồ hiện 600 mục kể từ chỗ xe đang ở, các mục xa hơn hiện dần
+  khi xe đi tới.
+- **Xét bằng đúng bộ máy lúc lái**: mỗi đoạn 1,5 km của tuyến được xét như khi xe đang dẫn đường đi qua: chiều đi trên
+  đường đôi và đường một chiều (kể cả ngoại lệ cho xe máy), biển ghi hướng, biển dừng và nhường đường canh nút giao phía
+  trước, cấm rẽ chỉ ở nút giao tuyến đi qua và theo chiều tuyến đi tới. Camera và điểm cộng đồng, điểm tự đánh dấu cũng lọc
+  theo hướng của tuyến tại chỗ đó, rồi mới gộp các điểm là cùng một thứ (bản đồ trước, rồi cộng đồng, rồi tự đánh dấu).
+  Danh sách theo các nhóm biển đang bật trong Cài đặt. Chỗ ngoặt (ứng dụng tự tính) và biển do camera trên xe ghi nhận
+  không có trong danh sách, nhưng vẫn được báo khi lái như trước. Tuyến đi qua cùng một chỗ nhiều lần (quay đầu rồi đi về
+  trên cùng đường, đi vòng quanh khối nhà) thì mỗi lần đi qua được xét riêng theo chiều đi lần đó: biển chỉ cho chiều về
+  chỉ có ở lần về; cùng một biển gặp lại sau hơn 400 m thì có hai dòng, như khi lái bộ máy báo lại.
+- **Luật theo giờ** (cấm rẽ, cấm xe theo giờ, giới hạn tốc độ theo giờ) được xét theo giờ dự kiến xe tới đúng chỗ đó (giờ
+  khởi hành cộng thời gian đi, tính theo tỉ lệ quãng đường). Đây chỉ là **ước tính**: khi đang dẫn đường mà xe chậm hay
+  nhanh hơn dự kiến quá 5 phút thì giờ tới các chỗ phía trước được ước lại (nhiều nhất mỗi 5 phút một lần). Tuyến rẽ đúng
+  vào chỗ đang cấm (máy chủ tìm đường có thể không biết lệnh cấm theo giờ) thì dòng đó ghi rõ.
+- **Giới hạn tốc độ** chỉ có dòng ở chỗ số đã biết đổi khác số đã biết trước đó; đầu bảng ghi bao nhiêu phần trăm quãng
+  đường có dữ liệu giới hạn. Không có camera nào trong dữ liệu thì dòng trên thẻ bỏ hẳn phần camera, không ghi “0 camera”.
+- **Tải dữ liệu dọc tuyến**: tuyến đang chọn được tải thêm các ô dữ liệu đường còn thiếu hoặc đã quá 7 ngày, từng ô một,
+  chỉ khi lượt tải quanh xe không bận, nghỉ 3 giây giữa hai lần hỏi, dùng lại dữ liệu đã lưu. Tối đa 40 ô khi mới xem tuyến
+  (khoảng 100 km), 40 km phía trước xe khi đang dẫn đường, 200 ô mỗi chuyến và 400 ô mỗi ngày trên máy (khoảng 4 % lượt
+  hỏi mỗi ngày mà máy chủ Overpass công cộng cho một người dùng). Máy chủ không trả lời thì chờ 1 phút, rồi lâu dần tới 10
+  phút; hỏng ba ô liền thì báo “Máy chủ bản đồ đang bận, sẽ kiểm tra tiếp sau”. Một ô tải hỏng thì để riêng ô đó (thử lại
+  sau 5 phút, rồi 10 phút) và tải tiếp các ô khác; hỏng ba lần thì chuyến đó thôi ô ấy (phần tuyến cần nó ghi “chưa có dữ
+  liệu”). Mất mạng hoặc tắt **Kiểm tra biển báo trên tuyến khi chọn đường** (Cài đặt → Biển báo phía trước) thì không tải
+  gì, chỉ xét phần dữ liệu đã có; trang bị ẩn cũng vậy, trừ khi đang chiếu lên màn hình xe (Android Auto). Đổi tuyến, đổi
+  loại xe, kết thúc chuyến thì việc cũ bị bỏ ngay. Chọn thẻ tuyến khác, bấm **Bắt đầu** hay tìm lại đường thì tuyến mới vẫn
+  được tải tiếp phần còn thiếu. Các tuyến khác (không chọn) chỉ dùng dữ liệu đã có trên máy.
+- **Dung lượng tải**: mỗi ô khoảng 3 × 3 km; ô ở vùng thưa chỉ vài chục tới vài trăm KB, ô ở nội thành thành phố lớn đo được
+  1,1–1,6 MB. Chỉ xem một tuyến dài qua thành phố có thể tải tới 40 ô, khoảng 40–65 MB, trước khi bấm **Bắt đầu**; xem
+  tuyến tới nơi khác trong 30 phút sau đó vẫn tính chung 40 ô này. Mỗi ngày tối đa 400 ô hoặc 300 MB (ở thành phố, giới
+  hạn 300 MB thường tới trước). Điện thoại bật **Tiết kiệm dữ liệu** thì khi mới xem tuyến chỉ dùng dữ liệu đã có, chỉ tải
+  khi đang dẫn đường. Danh sách ghi số ô và dung lượng đã tải trong ngày.
+- **Dùng được khi mất mạng**: ô đã tải được lưu trên máy như dữ liệu quanh xe, nên khi xe tới nơi đã có sẵn dữ liệu để báo
+  biển, kể cả lúc mất sóng.
+- Việc đọc dữ liệu đã lưu và xét biển chạy trong một worker để bản đồ không giật; trình duyệt không chạy được worker thì
+  chạy ngay trên trang, từng bước nhỏ (xe đang chạy thì chậm hơn).
+- Tắt **Hiện biển trên tuyến lên bản đồ** nếu bản đồ quá rối. Danh sách không được đọc thành tiếng; giọng đọc và thanh cảnh
+  báo khi lái không đổi.
+
+Giới hạn cần biết:
+
+- Danh sách chỉ gồm những gì có trong dữ liệu OpenStreetMap, dữ liệu cộng đồng và điểm bạn tự đánh dấu. **Không có trong
+  danh sách không có nghĩa là không có biển hay camera.** Phần lớn mục là thông tin tương đương biển (đèn tín hiệu, cấm rẽ,
+  giới hạn của đường), không phải biển thật được nhập vào bản đồ.
+- Đoạn chưa tải được dữ liệu thì không có mục nào và được ghi “chưa có dữ liệu x% tuyến”; ứng dụng không đoán.
+- Tuyến dài hơn khoảng 100 km chỉ được kiểm tra một phần trước khi đi; phần còn lại được tải dần khi xe chạy tới gần.
+- Dữ liệu đường lưu trên máy (quanh xe và dọc tuyến, chung một kho) giữ tối đa 400 ô; ô không được tải lại trong 60 ngày
+  và ô cũ nhất khi vượt 400 ô thì tự bỏ (dữ liệu đã lưu trước bản này chưa biết lúc tải, được tính như vừa tải). 400 ô ở
+  nội thành có thể tới vài trăm MB; xoá hết bằng **Xoá dữ liệu đường đã lưu** trong Cài đặt. Bộ nhớ máy đầy (không ghi
+  được) thì bộ quét thôi tải và ghi “Bộ nhớ máy đầy”, không tải lại cùng ô. Safari có thể xoá dữ liệu của trang chưa thêm
+  vào Màn hình chính sau 7 ngày không mở.
+- Cỡ câu trả lời của một ô và thời gian xét được đo trên máy tính để bàn với dữ liệu thật của nội thành TP. Hồ Chí Minh
+  (điện thoại có thể chậm hơn nhiều lần); chưa thử trên điện thoại thật hay một tuyến thật dài 100 km. Các giới hạn ở trên
+  có thể được chỉnh lại sau khi đo.
 
 ## Báo cáo và dữ liệu cộng đồng
 
@@ -362,6 +427,7 @@ Tính năng này **tắt sẵn** và đang thử nghiệm. Bật trong **Cài đ
 | `js/signs.js` | Danh mục biển báo QCVN 41:2024, đọc thẻ biển báo của OpenStreetMap |
 | `js/signart.js` | Vẽ hình biển báo (SVG) |
 | `js/signengine.js` | Xét đoạn đường phía trước, chọn biển cần báo và thời điểm đọc |
+| `js/routescan.js`, `js/routescanctl.js`, `js/routescan-worker.js` | Biển báo trên tuyến: chia tuyến thành từng đoạn và xét bằng bộ máy biển báo, điểm camera dọc tuyến, bộ quét tải dần dữ liệu dọc tuyến (từng ô một, có giới hạn), worker đọc dữ liệu đã lưu |
 | `js/elm327.js` | Giao thức bộ đọc ELM327: danh sách lệnh được phép, giải mã dữ liệu, mã lỗi |
 | `js/obd.js` | Kết nối bộ OBD qua Web Bluetooth hoặc Web Serial, phiên đọc dữ liệu, nhắc tình trạng xe |
 | `js/obdnative.js` | Bộ OBD trong ứng dụng Android (WebView không có Web Bluetooth/Web Serial): hộp chọn thiết bị và kết nối Bluetooth do máy làm, trang chỉ gửi lệnh đọc trong danh sách được phép; trên trình duyệt thường không làm gì |
@@ -447,6 +513,7 @@ Giới hạn:
 - **Điểm tự đánh dấu chỉ nằm trên thiết bị**. Không có máy chủ chung: báo cáo chỉ tới người khác khi chủ ứng dụng đã đi xem tại chỗ và thêm vào dữ liệu cộng đồng, nên có độ trễ và không đầy đủ.
 - **Ứng dụng web không chạy nền**: phải để ứng dụng mở trên màn hình thì mới có định vị và cảnh báo. Ứng dụng đã tự giữ màn hình sáng khi lái (trên iPhone xem [Cài trên iPhone](#cài-trên-iphone)).
 - **Chưa có bản đồ ngoại tuyến đầy đủ**: chỉ các vùng bản đồ đã xem được lưu lại; tìm đường và tìm địa điểm cần có mạng.
+- **Biển báo trên tuyến** chỉ gồm dữ liệu đã có (OpenStreetMap, cộng đồng, điểm tự đánh dấu) và chỉ phần tuyến đã tải được; tuyến dài chỉ được kiểm tra một phần trước khi đi (xem [Biển báo trên tuyến](#biển-báo-trên-tuyến)).
 
 Biển báo và hiệu lệnh thực tế trên đường luôn là căn cứ để tuân theo.
 

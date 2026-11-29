@@ -136,6 +136,8 @@
         <button id="vehMoto" type="button"><span data-icon="moto" data-size="18"></span><span>Xe máy</span></button>
       </div>
       <div id="routeList" class="route-list"></div>
+      <!-- Biển báo trên tuyến đang chọn (js/main.js điền số; thẻ tuyến là nút nên nút này nằm riêng bên dưới). -->
+      <button id="btnRouteSigns" class="btn route-signs-btn" type="button" hidden><span data-icon="list" data-size="18"></span><span id="btnRouteSignsText">Biển báo trên tuyến</span></button>
       <div class="row">
         <button id="btnStart" class="btn primary grow" type="button"><span data-icon="navigate" data-size="18"></span><span>Bắt đầu</span></button>
         <button id="btnSimulate" class="btn" type="button"><span data-icon="play" data-size="18"></span><span>Chạy thử</span></button>
@@ -152,6 +154,8 @@
         <button id="btnSteps" class="btn compact" type="button" aria-label="Xem các bước đi"><span data-icon="list" data-size="22"></span></button>
         <button id="btnEndNav" class="btn danger" type="button"><span data-icon="stop" data-size="18"></span><span>Kết thúc</span></button>
       </div>
+      <!-- Biển báo trên tuyến: một hàng riêng, đủ rộng (không lấy chỗ của giờ đến nơi); chữ do js/main.js điền. -->
+      <button id="btnNavSigns" class="btn rs-nav-btn" type="button" hidden><span data-icon="signpost" data-size="20"></span><span id="navRouteNext" class="rs-nav-next">Biển báo trên tuyến</span></button>
     </div>
 
     <div class="view" data-view="drive" hidden>
@@ -225,6 +229,8 @@
       <h3>Biển báo phía trước</h3>
       <p class="note">Ứng dụng báo trước khoảng 100–200 m, xa hơn khi chạy nhanh. Biển lấy từ dữ liệu OpenStreetMap; ở Việt Nam biển được nhập vào bản đồ còn rất ít, nên ứng dụng dùng thêm thông tin tương đương: đèn tín hiệu, vạch qua đường, cấm rẽ, đường một chiều, giới hạn tốc độ và chỗ ngoặt tính từ hình dạng đường. Luôn tuân theo biển thực tế trên đường.</p>
       <div id="signOpts"></div>
+      <label class="opt"><span>Kiểm tra biển báo trên tuyến khi chọn đường<small>Tải dữ liệu bản đồ dọc tuyến (từng ô một, dùng lại dữ liệu đã lưu) để xem trước biển, camera, giới hạn tốc độ và dùng được khi mất mạng. Mỗi ô khoảng 3 × 3 km, nặng từ vài trăm KB tới khoảng 1,6 MB ở nội thành; chỉ xem một tuyến có thể tải tới 40 ô (ở thành phố lớn khoảng 40–65 MB), mỗi ngày tối đa 400 ô hoặc 300 MB. Điện thoại bật Tiết kiệm dữ liệu thì chỉ tải khi đang dẫn đường. Tắt thì chỉ xét phần dữ liệu đã có trên máy.</small></span><input id="optRouteScan" type="checkbox" class="switch"></label>
+      <label class="opt"><span>Hiện biển trên tuyến lên bản đồ</span><input id="optRouteSignsMap" type="checkbox" class="switch"></label>
 
       <h3>Camera nhận diện biển (thử nghiệm)</h3>
       <!-- Chữ của các ghi chú có id do js/camui.js điền (một chỗ, cùng hằng số với phần chạy). -->
@@ -322,6 +328,26 @@
       <h2 class="panel-title">Các bước đi</h2>
     </div>
     <ol id="stepList" class="panel-body step-list"></ol>
+  </div>
+
+  <div id="routeSignsPanel" class="panel" hidden>
+    <div class="panel-head">
+      <button id="btnRouteSignsBack" class="icon-btn quiet" type="button" aria-label="Quay lại"><span data-icon="back"></span></button>
+      <h2 id="routeSignsTitle" class="panel-title">Biển báo trên tuyến</h2>
+    </div>
+    <div class="panel-body rs-body">
+      <div id="rsNotes" class="rs-notes"></div>
+      <div id="rsFilters" class="segmented rs-filters" role="group" aria-label="Lọc danh sách">
+        <button type="button" data-filter="all" aria-pressed="true">Tất cả</button>
+        <button type="button" data-filter="camera" aria-pressed="false">Camera</button>
+        <button type="button" data-filter="limit" aria-pressed="false">Tốc độ</button>
+        <button type="button" data-filter="prohibit" aria-pressed="false">Biển cấm</button>
+        <button type="button" data-filter="other" aria-pressed="false">Khác</button>
+      </div>
+      <p id="rsMoving" class="note" hidden>Xe đang chạy: danh sách chỉ để xem. Dừng xe để chạm vào một mục và xem trên bản đồ.</p>
+      <ol id="rsList" class="rs-list"></ol>
+      <p id="rsMore" class="note" hidden></p>
+    </div>
   </div>
 
   <div id="modal" class="modal" hidden>
