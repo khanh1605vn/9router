@@ -138,6 +138,38 @@ class BridgeMessageParserTest {
     }
 
     @Test
+    fun legalEstimateFieldsAreStrict() {
+        // Không có trường mới: mặc định.
+        val plain = parseState(state { put("limit", 60) })
+        assertNull(plain.estLimitKmh)
+        assertFalse(plain.estMotorway)
+        assertFalse(plain.estOver)
+        // Làm tròn và giới hạn 5–200 như limit.
+        assertEquals(50, parseState(state { put("estLimit", 49.6) }).estLimitKmh)
+        for (bad in listOf<Any>(4, 201, "50", JSONObject(), JSONArray(), true)) {
+            assertNull("estLimit=$bad", parseState(state { put("estLimit", bad) }).estLimitKmh)
+        }
+        // Có giới hạn thật thì bỏ ước tính.
+        val both = parseState(state { put("limit", 60); put("estLimit", 50); put("estMotorway", true); put("estOver", true) })
+        assertEquals(60, both.limitKmh)
+        assertNull(both.estLimitKmh)
+        assertFalse(both.estMotorway)
+        assertFalse(both.estOver)
+        // estOver và estMotorway phải đúng là true và cần estLimit.
+        assertFalse(parseState(state { put("estOver", true) }).estOver)
+        assertFalse(parseState(state { put("estMotorway", true) }).estMotorway)
+        assertFalse(parseState(state { put("estLimit", 50); put("estOver", "true") }).estOver)
+        assertFalse(parseState(state { put("estLimit", 50); put("estOver", 1) }).estOver)
+        val est = parseState(state { put("estLimit", 120); put("estMotorway", true); put("estOver", true) })
+        assertEquals(120, est.estLimitKmh)
+        assertTrue(est.estMotorway)
+        assertTrue(est.estOver)
+        assertFalse(est.overSpeed)
+        // Quá giới hạn thật thì không bao giờ là "quá mức ước tính".
+        assertFalse(parseState(state { put("estLimit", 50); put("overSpeed", true); put("estOver", true) }).estOver)
+    }
+
+    @Test
     fun outOfRangeNumbersBecomeNull() {
         val s = parseState(state {
             put("speed", -3)

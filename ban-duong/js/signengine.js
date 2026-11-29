@@ -7,6 +7,7 @@
 
 import { angleDiff, bearing, distance, nearestOnLine, pointAtDistance, projectOnSegment } from './geo.js';
 import { onewayFor, parseMaxspeed, vertexKey } from './roaddata.js';
+import { legalCell, limitCode, roadKey, zoneCode } from './legalspeed.js';
 import { categoryEnabled, classifyNode, classifyWay, derived, parseDirection, SIGN_CATEGORIES } from './signs.js';
 import { spokenDistance } from './tracker.js';
 
@@ -1765,6 +1766,21 @@ export function junctionsAlong(corr, roads) {
   return junctionsOn(corr, roads, new Memo());
 }
 
+/**
+ * Nút giao làm hết hiệu lực biển tốc độ tối đa P.127 (QCVN 41:2024 mục 26.8) cho "Giới hạn theo luật (ước tính)": nút
+ * giao trên hành lang có một đường hạng unclassified trở lên (RANK ≤ 6, như JUNCTION_ROADS của alerts.js) không thuộc
+ * hành lang nhập vào. Ngõ, hẻm, lối vào (residential, service…) không làm hết: thà không có ước tính lâu hơn.
+ * @param junctions các nút giao của hành lang (junctionsOn / junctionsAlong) → [{ s, key }]
+ */
+export function limitJunctions(corr, roads, junctions = junctionsAlong(corr, roads)) {
+  if (!corr || !roads || !corr.pieces) return [];
+  const own = new Set(corr.pieces.filter((p) => p.way).map((p) => p.way.id));
+  return junctions.filter((j) => {
+    const v = j.key.split(',').map(Number);
+    return roads.waysAtVertex(v).some(({ way }) => !own.has(way.id) && (RANK[way.h] ?? 9) <= 6);
+  });
+}
+
 /** Nút giao đầu tiên trong khoảng [s, s + maxAhead] (m) của hành lang → { s, key, coord } hoặc null. */
 export function junctionAhead(corr, roads, s, maxAhead = JUNCTION_NEAR) {
   for (const j of junctionsAlong(corr, roads)) {
@@ -1837,14 +1853,25 @@ function turnAgainst(pieces, s, rels) {
  * - đoạn tuyến đi qua cùng một chỗ nhiều lần (quay đầu, đi vòng) thì mỗi lần đi qua được xét riêng (locatePasses), như
  *   khi xe tới chỗ đó ở lần ấy; một khoá có thể có nhiều mục, mỗi lần đi qua một mục;
  * - nowAt(s) (s tính từ đầu tuyến) cho giờ dự kiến xe tới từng chỗ: luật theo giờ xét theo giờ đó (không có thì now).
+ * Cho "Giới hạn theo luật (ước tính)" (js/legalspeed.js): zones là các biển R.420/R.421 cho chiều đi (xét cả khi người
+ * dùng tắt nhóm "Biển tốc độ, khu đông dân cư": chỉ dùng cho ước tính, không thành dòng hay câu đọc), và mỗi đoạn có lc
+ * (ô của bảng luật, hoặc null) và rk (khoá con đường). limit của đoạn vẫn chỉ là giới hạn thật của bản đồ (roadLimit).
  * @returns { items: [{ key, kind, code, title, say, cat, art, value, derived, note, coord, dup, junction, s }],
- *            pieces: [{ s0, s1, wayId, dir, limit }] } (s tính từ đầu tuyến; limit: km/h hoặc null)
+ *            pieces: [{ s0, s1, wayId, dir, limit, lc, rk }], zones: [{ s, code, key }],
+ *            limits: [{ s, code: 'P.127'|'end', key }] (biển tốc độ tối đa, biển hết DP.134/DP.135, cho chiều đi),
+ *            junctions: [{ s, key }] (nút giao làm hết P.127, limitJunctions) } (s tính từ đầu tuyến; limit: km/h hoặc
+ *            null)
  */
-export function routeWindowItems(route, roads, s0, { length = LENGTH, vehicle = 'car', settings = null, now = new Date(), nowAt = null } = {}) {
-  if (!route || !roads || !Array.isArray(route.coords) || !route.cum || route.cum.length !== route.coords.length) return { items: [], pieces: [] };
+export function routeWindowItems(
+  route,
+  roads,
+  s0,
+  { length = LENGTH, vehicle = 'car', settings = null, now = new Date(), nowAt = null, motoKind = 'motorcycle' } = {}
+) {
+  if (!route || !roads || !Array.isArray(route.coords) || !route.cum || route.cum.length !== route.coords.length) return { items: [], pieces: [], zones: [], limits: [], junctions: [] };
   const v = vehicle === 'moto' ? 'moto' : 'car';
   const corr = navCorridor({ route, s: s0 }, roads, v, length, true);
-  if (corr.coords.length < 2) return { items: [], pieces: [] };
+  if (corr.coords.length < 2) return { items: [], pieces: [], zones: [], limits: [], junctions: [] };
   const memo = new Memo();
   const ctx = {
     settings,
@@ -1867,6 +1894,21 @@ export function routeWindowItems(route, roads, s0, { length = LENGTH, vehicle = 
   featItems(corr, roads, ctx, raw);
   transitionItems(corr, ctx, raw);
   restrictionItems(corr, roads, ctx, raw);
+  // Biển khu đông dân cư cho ước tính: lấy từ chính các mục trên khi nhóm biển tốc độ đang bật; tắt thì xét riêng nút
+  // biển một lần nữa với nhóm đó bật (danh sách mục ở trên không đổi).
+  const zoneRaw = categoryEnabled('speed', settings) ? raw : [];
+  if (!categoryEnabled('speed', settings)) featItems(corr, roads, { ...ctx, settings: { ...(settings || {}), signSpeed: true } }, zoneRaw);
+  const zones = zoneRaw
+    .filter((it) => it.distance >= 0 && zoneCode(it.code))
+    .map((it) => ({ s: s0 + it.distance, code: zoneCode(it.code), key: it.key }))
+    .sort((a, b) => a.s - b.s);
+  // Biển tốc độ tối đa P.127 và biển hết DP.134 / DP.135 cho chiều đi (cùng nguồn với zones), và nút giao làm hết P.127:
+  // trên quãng có biển thật thì không có ước tính (estimateProfile).
+  const limits = zoneRaw
+    .filter((it) => it.distance >= 0 && limitCode(it.code) && limitCode(it.code) !== 'J')
+    .map((it) => ({ s: s0 + it.distance, code: limitCode(it.code), key: it.key }))
+    .sort((a, b) => a.s - b.s);
+  const junctions = limitJunctions(corr, roads, ctx.junctions).map((j) => ({ s: s0 + j.s, key: j.key }));
   // Như SignEngine.#collect: một khoá một mục (mục gần nhất), nhưng ở mỗi lần đi qua (hai mục cùng khoá cách nhau quá
   // PASS_SAME m dọc tuyến là hai lần đi qua), kèm nút giao gần đó.
   const byKey = new Map();
@@ -1893,8 +1935,10 @@ export function routeWindowItems(route, roads, s0, { length = LENGTH, vehicle = 
     wayId: p.way ? p.way.id : null,
     dir: p.dir,
     limit: p.way ? roadLimit(p.way, v, p.dir, timeAt(ctx, p.s0)) : null,
+    lc: p.way ? legalCell(p.way, v, motoKind) : null,
+    rk: p.way ? roadKey(p.way) : null,
   }));
-  return { items, pieces };
+  return { items, pieces, zones, limits, junctions };
 }
 
 // ---------------------------------------------------------------------------------------------

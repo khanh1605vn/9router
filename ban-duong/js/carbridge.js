@@ -218,11 +218,19 @@ export function boundState(raw = {}) {
       if (alerts.length === LIMITS.alerts) break;
     }
   }
+  const limit = boundNumber(isNum(r.limit) ? Math.round(r.limit) : null, LIMITS.limitMin, LIMITS.limitMax);
+  const overSpeed = r.overSpeed === true;
+  // Giới hạn theo luật (ước tính): chỉ khi không có giới hạn thật; estOver không bao giờ cùng lúc với overSpeed.
+  // Màn hình xe (BridgeMessageParser) kiểm tra lại đúng các quy tắc này.
+  const estLimit = limit == null ? boundNumber(isNum(r.estLimit) ? Math.round(r.estLimit) : null, LIMITS.limitMin, LIMITS.limitMax) : null;
   return {
     speed,
     speedSource: speed != null && (r.speedSource === 'gps' || r.speedSource === 'obd') ? r.speedSource : null,
-    limit: boundNumber(isNum(r.limit) ? Math.round(r.limit) : null, LIMITS.limitMin, LIMITS.limitMax),
-    overSpeed: r.overSpeed === true,
+    limit,
+    overSpeed,
+    estLimit,
+    estMotorway: estLimit != null && r.estMotorway === true,
+    estOver: estLimit != null && !overSpeed && r.estOver === true,
     position: cleanPosition(r.position),
     alerts,
     maneuver: cleanManeuver(r.maneuver),

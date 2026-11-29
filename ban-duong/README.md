@@ -11,6 +11,7 @@ Thư mục này là một ứng dụng tĩnh độc lập: không cần build, k
 - **Tìm đường**: nhiều tuyến để chọn, cho ô tô hoặc xe máy (xe máy tránh đường cao tốc), tuỳ chọn tránh đường thu phí, ghi rõ tuyến có cao tốc, thu phí hay phà.
 - **Dẫn đường từng chặng bằng giọng nói tiếng Việt**: nhắc trước khi rẽ ở ba mốc khoảng cách, biển chỉ dẫn lớn trên màn hình, giờ đến dự kiến, tự tìm lại đường khi đi lệch.
 - **Tốc độ**: đồng hồ tốc độ, biển giới hạn tốc độ của đoạn đường đang đi, cảnh báo bằng màu, tiếng bíp và lời nói khi chạy quá; tự đặt tốc độ tối đa cho đoạn đường chưa có dữ liệu. Đang lái mà hơn 5 giây không có vị trí GPS mới (và cũng không có tốc độ từ xe) thì đồng hồ hiện dấu “–” thay vì giữ số cũ.
+- **Giới hạn theo luật (ước tính)**: đoạn đường bản đồ không ghi giới hạn thì hiện mức tối đa theo Thông tư 38/2024/TT-BGTVT, ghi rõ “ước tính”, không đọc, không kêu bíp. Xem [cách tính và giới hạn](#giới-hạn-theo-luật-ước-tính).
 - **Báo trước biển báo phía trước** (khoảng 100–200 m): đèn tín hiệu, biển dừng, nhường đường, vòng xuyến, cấm rẽ, cấm đi ngược chiều, đổi giới hạn tốc độ, gờ giảm tốc, đường ngang đường sắt, chỗ ngoặt nguy hiểm… Hiện trên thanh vàng giống cảnh báo camera, kèm hình biển; bấm vào để xem chi tiết. Xem [cách hoạt động và giới hạn](#báo-trước-biển-báo).
 - **Biển báo trên tuyến**: khi chọn đường, xét cả tuyến xem có biển báo, camera, giới hạn tốc độ nào, ghi tóm tắt trên thẻ tuyến, liệt kê theo thứ tự trên đường và hiện lên bản đồ; dữ liệu dọc tuyến được tải trước để dùng được khi mất mạng. Xem [Biển báo trên tuyến](#biển-báo-trên-tuyến).
 - **Cảnh báo điểm phía trước**: camera bắn tốc độ, đoạn đo tốc độ trung bình, camera đèn đỏ, camera giám sát, điểm kiểm soát tải trọng hoặc chiều cao xe, trạm thu phí. Camera có ghi chiều trên bản đồ không bị báo cho chiều bên kia. Vị trí camera ở Việt Nam phần lớn không có trên bản đồ mở, xem [giới hạn](#báo-trước-biển-báo).
@@ -149,7 +150,7 @@ Giới hạn cần biết:
   | Đường cấp 3 (`tertiary`) | 1 % | 28 % |
   | Đường trong khu dân cư (`residential`) | 2 % | 9 % |
 
-  Nơi khác có thể cao hơn hoặc thấp hơn: chưa đo được trên cả nước. Đoạn đường không ghi giới hạn thì ứng dụng **không tự suy đoán** giới hạn theo luật; hãy dùng **Tốc độ tối đa tự đặt** (Cài đặt), hoặc báo **Tốc độ tối đa thay đổi** ở chỗ có biển.
+  Nơi khác có thể cao hơn hoặc thấp hơn: chưa đo được trên cả nước. Đoạn đường không ghi giới hạn thì ứng dụng hiện **giới hạn theo luật (ước tính)** (xem [Giới hạn theo luật (ước tính)](#giới-hạn-theo-luật-ước-tính)), hoặc **Tốc độ tối đa tự đặt** nếu bạn đã đặt; ở chỗ có biển, hãy báo **Tốc độ tối đa thay đổi**.
 - Chỗ ngoặt được tính từ hình dạng đường trên bản đồ, nên đôi khi báo cả khúc cua trong ngõ hẻm hoặc chỗ đường rẽ góc vuông. Khi lái tự do, nếu bạn rẽ ở nút giao thì những gì vừa được báo là của đường đi thẳng, và thanh vàng có thể còn hiện biển đó thêm vài giây sau khi rẽ.
 - Khi lái tự do trên hai đường song song sát nhau (đường hầm và đường bên trên, đường trên cao và đường bên dưới, đường chính và đường song hành, thường chỉ cách nhau vài mét), ứng dụng có thể bám nhầm sang đường kia một lúc, nên có thể bỏ sót biển của đường đang đi hoặc báo biển của đường kia.
 - Khi bò chậm trong kẹt xe (dưới khoảng 9 km/h) trên một con đường chưa biết chiều đi (vừa qua nút giao không rõ hướng, vừa rẽ chậm sang đường khác), ứng dụng chỉ đoán chiều đi từ hướng đi do điện thoại đo được ở hai lần định vị liên tiếp. Nhiều điện thoại không báo hướng đi khi chạy chậm; khi đó, cũng như khi có đường khác gần cùng hướng trong khoảng 25 m (đường gom, hai bên của đường đôi), hoặc khi con đường đó cấm loại xe đang chọn, ứng dụng không báo biển của con đường đó cho tới khi xe chạy nhanh hơn.
@@ -220,6 +221,75 @@ Giới hạn cần biết:
 - Cỡ câu trả lời của một ô và thời gian xét được đo trên máy tính để bàn với dữ liệu thật của nội thành TP. Hồ Chí Minh
   (điện thoại có thể chậm hơn nhiều lần); chưa thử trên điện thoại thật hay một tuyến thật dài 100 km. Các giới hạn ở trên
   có thể được chỉnh lại sau khi đo.
+
+## Giới hạn theo luật (ước tính)
+
+Phần lớn đường ở Việt Nam chưa có giới hạn tốc độ trên bản đồ mở (đo trên dữ liệu đã tải: 95 % chiều dài đường ở ô
+Hoàn Kiếm, 70 % ở ô Quận 1 và 3 không có con số). Khi không có biển, người lái phải theo mức tối đa của Thông tư
+38/2024/TT-BGTVT (hiệu lực từ 01/01/2025; Điều 4 khoản 2). Ứng dụng hiện mức đó, nhưng chỉ là **ước tính**.
+
+- **Nhận ra**: biển xám, viền nét đứt, có chữ “ước tính”; biển thật của bản đồ vẫn là biển tròn viền đỏ. Trên thẻ tuyến
+  ghi “50–60 km/h theo luật (ước tính)” (đoạn cao tốc không ghi giới hạn: “cao tốc theo biển, tối đa 120 km/h”); trong **Biển báo trên tuyến** có dòng “Giới hạn theo luật (ước tính): 50 km/h”
+  (chỉ trong danh sách, không vẽ lên bản đồ vì không phải biển đặt ở một chỗ). Màn hình xe ghi “theo luật (ước tính)
+  50 km/h” và vẽ đĩa xám viền nét đứt.
+- **Không đọc, không kêu bíp**: chạy quá mức ước tính chỉ làm viền đồng hồ tốc độ thành nét đứt màu cam, không đỏ (màn
+  hình xe: viền vàng nét đứt, biểu tượng vàng). Lý do: ra ngoài thị trấn, ước tính thường thấp hơn mức thật nên một lời
+  nhắc bằng tiếng sẽ hay báo sai. Muốn được báo bằng tiếng, dùng **Tốc độ tối đa tự đặt** (đặt rồi thì dùng số đó thay
+  cho ước tính). Giới hạn của bản đồ, của biển do camera ghi nhận và tốc độ tối đa tự đặt luôn được dùng trước ước tính.
+- **Biển tốc độ tối đa thắng ước tính**: vừa đi qua một biển tốc độ tối đa có trong dữ liệu (biển P.127 trên bản đồ,
+  điểm cộng đồng “Tốc độ tối đa”, điểm bạn đánh dấu “Tốc độ tối đa thay đổi”, camera tốc độ có ghi giới hạn) thì ứng
+  dụng **không hiện ước tính** cho tới nút giao kế tiếp có đường từ `unclassified` trở lên nhập vào, biển “Hết tốc độ
+  tối đa cho phép” (DP.134) hay “Hết tất cả các lệnh cấm” (DP.135) (QCVN 41:2024 mục 26.8), hoặc tới khi xe rẽ sang
+  đường khác hay quay đầu. Ứng dụng không đưa trị số của biển đó lên đồng hồ: biển đã được đọc khi tới gần, còn đồng hồ
+  chỉ dùng giới hạn của đường. Trong **Biển báo trên tuyến** và trên thẻ tuyến cũng vậy: sau biển không có dòng ước tính.
+- **Bảng dùng** (km/h; Điều 6, 7 và 9 của Thông tư 38/2024/TT-BGTVT):
+
+  | | Trong khu đông dân cư: đường đôi, một chiều từ 2 làn | Trong khu đông dân cư: hai chiều, một chiều 1 làn | Ngoài khu đông dân cư: đường đôi, một chiều từ 2 làn | Ngoài khu đông dân cư: hai chiều, một chiều 1 làn |
+  | --- | --- | --- | --- | --- |
+  | Ô tô chở người đến 28 chỗ (không kể chỗ người lái) | 60 | 50 | 90 | 80 |
+  | Xe mô tô | 60 | 50 | 70 | 60 |
+  | Xe gắn máy (đến 50 cm3, xe điện đến 4 kW) | 40 | 40 | 40 | 40 |
+
+  Cao tốc: theo biển của từng tuyến, không quá 120 km/h; ứng dụng không đoán con số, chỉ hiện “≤120” và chỉ đổi viền
+  đồng hồ khi chạy quá 120 km/h. Xe máy không được đi cao tốc (Luật Trật tự, an toàn giao thông đường bộ 2024, Điều 25).
+- **Trong hay ngoài khu đông dân cư**: theo luật chỉ biển “Bắt đầu khu đông dân cư” (R.420) và “Hết khu đông dân cư”
+  (R.421) quyết định, mà cả nước chỉ có 6 biển như vậy trên bản đồ mở. Vì thế ứng dụng **luôn lấy mức trong khu đông dân
+  cư** (thấp hơn) trừ khi bản đồ ghi rõ đoạn đường ở ngoài, hoặc xe vừa qua một biển R.421 có trên bản đồ. Sau biển R.421,
+  mức ngoài khu đông dân cư chỉ được dùng trên chính con đường có biển, theo chiều đã đi qua biển, và trong 2 km sau biển
+  (khu dân cư kế tiếp hầu như chưa có biển trên bản đồ; 2 km là lựa chọn của ứng dụng, không phải con số của luật). Ứng
+  dụng về lại mức thấp hơn khi xe rẽ sang đường khác, quay đầu (kể cả sang chiều bên kia của đường đôi), đi quá 2 km,
+  hay đi quá 100 m mà không có dữ liệu đường (có thể đã qua một biển không có trong dữ liệu). Một biển R.421 chỉ được tính
+  là đã đi qua khi xe tới cách biển không quá 10 m; quay đầu trước biển thì không tính. Ra ngoài thị trấn, mức thật cho
+  ô tô thường là 80 hoặc 90: ứng dụng sẽ hiện thấp hơn. Biển R.420/R.421 trên bản đồ vẫn được dùng cho ước tính khi bạn
+  tắt nhóm **Biển tốc độ, khu đông dân cư**.
+- **Đường đôi hay một chiều nhiều làn** chỉ được tính khi bản đồ ghi đường một chiều từ 2 làn trở lên (hoặc ghi rõ là
+  đường đôi). Không rõ số làn thì lấy mức thấp hơn. Đường hai chiều nhiều làn mà không có dải phân cách vẫn là đường hai
+  chiều. Vòng xuyến và đường nhánh nối luôn lấy mức thấp hơn. Loại đường là của con đường, không theo loại xe: phố một
+  chiều với ô tô mà xe máy được đi hai chiều (`oneway:motorcycle=no`, `oneway:moped=no`) là đường hai chiều với cả ô tô
+  lẫn xe máy; đường hai chiều mà bản đồ ghi `oneway:motorcycle=yes` vẫn là đường hai chiều.
+- **Không có ước tính** trên đường đã ghi giới hạn (kể cả giới hạn theo giờ, theo chiều, theo loại xe hay ghi không đọc
+  được), trên ngõ, hẻm ghi là `living_street`, và trên cao tốc khi đi xe máy.
+- **Xe máy**: mặc định tính là xe mô tô. Xe đến 50 cm3 (hoặc xe điện đến 4 kW): chọn **Xe gắn máy** ở **Cài đặt → Cảnh
+  báo tốc độ → Loại xe máy** (chỉ hiện khi đang chọn xe máy).
+- **Tắt**: **Cài đặt → Cảnh báo tốc độ → Giới hạn theo luật (ước tính)**. Tắt thì ứng dụng chạy như trước.
+- **Sau khi cập nhật**: dữ liệu đường đã lưu từ bản trước chưa có ước tính; ước tính hiện sau lần tải lại ngầm của ô đó
+  (khoảng 6 giờ khi có mạng; dữ liệu dọc tuyến sau 7 ngày).
+
+Giới hạn cần biết:
+
+- Ước tính là mức tối đa khi không có biển, không phải tốc độ an toàn. Trên đường xấu, hẹp, đông người, cơ quan có thẩm
+  quyền có thể đặt biển thấp hơn (Điều 10), và người lái luôn phải chạy hợp với điều kiện đường (Luật Trật tự, an toàn
+  giao thông đường bộ 2024, Điều 12).
+- Ứng dụng có thể hiện **thấp hơn** luật (ngoài thị trấn; đường một chiều nhiều làn mà bản đồ thiếu số làn; đường đôi
+  mỗi chiều một làn; cao tốc bị ghi là quốc lộ) hoặc **cao hơn** (bản đồ ghi sai số làn của đường một chiều). Trong 2 km
+  sau biển R.421, ứng dụng vẫn có thể hiện mức ngoài khu đông dân cư khi đường đi qua một khu dân cư khác chưa có biển
+  trên bản đồ. Biển tốc độ tối đa không có trong dữ liệu thì ứng dụng không biết, và vẫn hiện ước tính. Đường đèo có khúc
+  cua gấp có thể bị coi là quay đầu (khi đó ứng dụng về mức thấp hơn). Chưa kiểm tra được trên đường thật.
+- “Làn xe cơ giới” không được Thông tư định nghĩa; ứng dụng dùng số làn ghi trên bản đồ.
+- Bảng được đối chiếu ngày 29/11/2026: Thông tư 38 chỉ được sửa bởi Thông tư 09/2025/TT-BXD (không đổi con số nào). Có
+  một dự thảo sửa đổi dự kiến hiệu lực năm 2027; ứng dụng không dùng con số của dự thảo. Chủ ứng dụng cần đối chiếu lại
+  khi có văn bản mới (`js/legalspeed.js`, `LEGAL_SOURCE`).
+- **Luôn tuân theo biển báo và hiệu lệnh thực tế trên đường.**
 
 ## Báo cáo và dữ liệu cộng đồng
 
@@ -427,6 +497,7 @@ Tính năng này **tắt sẵn** và đang thử nghiệm. Bật trong **Cài đ
 | `js/signs.js` | Danh mục biển báo QCVN 41:2024, đọc thẻ biển báo của OpenStreetMap |
 | `js/signart.js` | Vẽ hình biển báo (SVG) |
 | `js/signengine.js` | Xét đoạn đường phía trước, chọn biển cần báo và thời điểm đọc |
+| `js/legalspeed.js` | Giới hạn theo luật (ước tính): bảng của Thông tư 38/2024, cách chọn cột và khu đông dân cư, câu giải thích; thuần logic |
 | `js/routescan.js`, `js/routescanctl.js`, `js/routescan-worker.js` | Biển báo trên tuyến: chia tuyến thành từng đoạn và xét bằng bộ máy biển báo, điểm camera dọc tuyến, bộ quét tải dần dữ liệu dọc tuyến (từng ô một, có giới hạn), worker đọc dữ liệu đã lưu |
 | `js/elm327.js` | Giao thức bộ đọc ELM327: danh sách lệnh được phép, giải mã dữ liệu, mã lỗi |
 | `js/obd.js` | Kết nối bộ OBD qua Web Bluetooth hoặc Web Serial, phiên đọc dữ liệu, nhắc tình trạng xe |
@@ -507,7 +578,7 @@ Giới hạn:
 
 ## Giới hạn cần biết
 
-- **Độ phủ dữ liệu**: giới hạn tốc độ, biển báo và vị trí camera do cộng đồng OpenStreetMap nhập, ở Việt Nam còn thiếu nhiều nơi: cả nước chỉ có 46 camera bắn tốc độ trên bản đồ, và ở Hoàn Kiếm chỉ 1–18 % chiều dài đường (ngoài quốc lộ) có ghi giới hạn tốc độ (số đo và nguồn ở [Báo trước biển báo](#báo-trước-biển-báo)). **Không có cảnh báo camera không có nghĩa là không có camera.** Đoạn đường chưa có dữ liệu thì ứng dụng không hiện biển giới hạn (không tự suy đoán); hãy dùng mục **Tốc độ tối đa tự đặt** và tự đánh dấu camera trên tuyến hay đi bằng nút **Báo cáo**.
+- **Độ phủ dữ liệu**: giới hạn tốc độ, biển báo và vị trí camera do cộng đồng OpenStreetMap nhập, ở Việt Nam còn thiếu nhiều nơi: cả nước chỉ có 46 camera bắn tốc độ trên bản đồ, và ở Hoàn Kiếm chỉ 1–18 % chiều dài đường (ngoài quốc lộ) có ghi giới hạn tốc độ (số đo và nguồn ở [Báo trước biển báo](#báo-trước-biển-báo)). **Không có cảnh báo camera không có nghĩa là không có camera.** Đoạn đường chưa có dữ liệu thì ứng dụng chỉ hiện giới hạn theo luật (ước tính), biển xám viền nét đứt, không phải biển thật; hãy dùng **Tốc độ tối đa tự đặt** nếu muốn được báo bằng tiếng, và tự đánh dấu camera trên tuyến hay đi bằng nút **Báo cáo**.
 - **Xe máy**: tuyến xe máy tính bằng hồ sơ xe hai bánh của Valhalla nên không đi vào đường cao tốc. Nếu Valhalla không phản hồi, ứng dụng chuyển sang OSRM (chỉ có hồ sơ ô tô) và ghi rõ trên màn hình rằng tuyến có thể đi qua cao tốc.
 - **Không có tình trạng giao thông trực tiếp** (kẹt xe theo thời gian thực) vì không có nguồn dữ liệu mở.
 - **Điểm tự đánh dấu chỉ nằm trên thiết bị**. Không có máy chủ chung: báo cáo chỉ tới người khác khi chủ ứng dụng đã đi xem tại chỗ và thêm vào dữ liệu cộng đồng, nên có độ trễ và không đầy đủ.

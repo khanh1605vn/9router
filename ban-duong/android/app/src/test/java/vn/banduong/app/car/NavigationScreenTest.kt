@@ -114,6 +114,30 @@ class NavigationScreenTest {
         assertEquals(CarColor.RED, m.image!!.tint)
     }
 
+    /** Giới hạn theo luật (ước tính): ghi rõ "theo luật (ước tính)", quá mức chỉ vàng, không bao giờ đỏ. */
+    @Test
+    fun legalEstimateIsLabelledAndNeverRed() {
+        val s = screen()
+        CarStateStore.update(state(limit = null).copy(estLimitKmh = 50), now)
+        var m = message(s)
+        assertEquals("52 km/h · theo luật (ước tính) 50 km/h", m.title.toString())
+        assertEquals(CarColor.DEFAULT, m.image!!.tint)
+
+        CarStateStore.update(state(speed = 72.0, limit = null).copy(estLimitKmh = 50, estOver = true), now)
+        m = message(s)
+        assertEquals("Vượt mức ước tính: 72 km/h · theo luật (ước tính) 50 km/h", m.title.toString())
+        assertEquals(CarColor.YELLOW, m.image!!.tint)
+
+        CarStateStore.update(state(speed = 100.0, limit = null).copy(estLimitKmh = 120, estMotorway = true), now)
+        assertEquals("100 km/h · cao tốc: theo biển, tối đa 120 km/h", message(s).title.toString())
+
+        // Có giới hạn thật: ước tính bị bỏ qua (bộ phân tích đã bỏ, đây là lớp phòng thứ hai).
+        CarStateStore.update(state(speed = 72.0, over = true).copy(estLimitKmh = 50, estOver = true), now)
+        m = message(s)
+        assertEquals("Quá tốc độ: 72 km/h · giới hạn 60 km/h", m.title.toString())
+        assertEquals(CarColor.RED, m.image!!.tint)
+    }
+
     @Test
     fun alertIsShownInCardAndPresentedOnce() {
         val s = screen()

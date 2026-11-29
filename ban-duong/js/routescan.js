@@ -5,8 +5,11 @@
 // 3. Gộp các đoạn thành một danh sách theo thứ tự trên tuyến, giới hạn tốc độ thành một "hồ sơ" theo quãng đường,
 //    tóm tắt cho thẻ tuyến (summarize, summaryText).
 // Chỉ dùng dữ liệu có thật (OpenStreetMap đã tải về máy); đoạn chưa có dữ liệu thì không có mục nào, không đoán.
+// Ngoại lệ duy nhất, ghi rõ là ước tính: "Giới hạn theo luật (ước tính)" (js/legalspeed.js) trên đoạn bản đồ không ghi
+// giới hạn (estimateProfile); đoạn có giới hạn thật không bao giờ có ước tính.
 
-import { pointAtDistance } from './geo.js';
+import { bearing, distance, pointAtDistance } from './geo.js';
+import { estimateText, JUNCTION_SKIP, MOTORWAY_MAX, resolveEstimate, TurnWatch, TURN_STEP, ZONE_GAP, ZONE_OUT_MAX } from './legalspeed.js';
 import { CELL, cellKey, refreshDue } from './roaddata.js';
 import { routeWindowItems } from './signengine.js';
 import { categoryEnabled, derived } from './signs.js';
@@ -168,8 +171,10 @@ export function mergeRouteItems(parts) {
 }
 
 /**
- * Hồ sơ giới hạn tốc độ dọc tuyến từ các đoạn đã xét → [[sA, sB, kmh | null, wayId, dir, against]], theo s, không chồng
- * nhau (mỗi đoạn chỉ góp phần riêng của nó). Quãng không khớp được đường hoặc đường không ghi giới hạn: kmh = null.
+ * Hồ sơ giới hạn tốc độ dọc tuyến từ các đoạn đã xét → [[sA, sB, kmh | null, wayId, dir, against, lc, rk]], theo s,
+ * không chồng nhau (mỗi đoạn chỉ góp phần riêng của nó). Quãng không khớp được đường hoặc đường không ghi giới hạn:
+ * kmh = null. lc: ô của bảng luật cho đường đó (legalCell) hoặc null; rk: khoá con đường (roadKey) hoặc null. Cùng
+ * wayId thì cùng lc và rk, nên điều kiện gộp không đổi.
  */
 export function limitProfile(parts) {
   const out = [];
@@ -180,13 +185,225 @@ export function limitProfile(parts) {
       const b = Math.min(p.s1, w.ownEnd);
       if (!(b > a)) continue;
       const last = out[out.length - 1];
-      const entry = [a, b, p.limit ?? null, p.wayId ?? null, p.dir || 0, Boolean(p.against)];
+      const entry = [a, b, p.limit ?? null, p.wayId ?? null, p.dir || 0, Boolean(p.against), p.lc ?? null, p.rk ?? null];
       if (last && last[2] === entry[2] && last[3] === entry[3] && last[4] === entry[4] && Math.abs(last[1] - a) < 1) last[1] = b;
       else out.push(entry);
     }
   }
   return out;
 }
+
+/**
+ * Các mốc trên tuyến từ các đoạn đã xét (field của kết quả routeWindowItems: 'zones' — biển R.420/R.421, 'limits' —
+ * biển P.127 và biển hết DP.134/DP.135, 'junctions' — nút giao làm hết P.127) → [{ s, code?, key }] theo s: mỗi đoạn chỉ
+ * góp phần riêng của nó, cùng khoá trong REPEAT_GAP m là một mốc.
+ */
+export function mergeEvents(parts, field) {
+  const all = [];
+  for (const { window: w, ...res } of parts) {
+    for (const z of res[field] || []) if (z.s >= w.ownStart && z.s < w.ownEnd) all.push(z);
+  }
+  all.sort((a, b) => a.s - b.s);
+  const out = [];
+  for (const z of all) {
+    if (out.some((o) => o.key === z.key && Math.abs(o.s - z.s) <= REPEAT_GAP)) continue;
+    out.push(z.code != null ? { s: z.s, code: z.code, key: z.key } : { s: z.s, key: z.key });
+  }
+  return out;
+}
+
+/** Biển R.420/R.421 trên tuyến (mergeEvents(parts, 'zones')). */
+export const mergeZones = (parts) => mergeEvents(parts, 'zones');
+
+/**
+ * Chỗ tuyến quay đầu (m tính từ đầu tuyến), theo đúng cách lúc lái (TurnWatch của legalspeed.js): tổng góc rẽ trong
+ * TURN_WINDOW m đạt TURN_REVERSE độ. Dùng để "ngoài khu đông dân cư" và biển P.127 không đi theo tuyến khi quay đầu,
+ * kể cả sang làn bên kia của đường đôi (khác đường OSM, cùng tên).
+ */
+export function routeReversals(route) {
+  const out = [];
+  if (!route || !Array.isArray(route.coords) || !route.cum || route.cum.length !== route.coords.length) return out;
+  const tw = new TurnWatch();
+  let ai = 0;
+  for (let j = 1; j < route.coords.length; j++) {
+    const d = distance(route.coords[ai], route.coords[j]);
+    if (d < TURN_STEP) continue;
+    if (tw.push(d, bearing(route.coords[ai], route.coords[j]))) out.push(route.cum[ai]);
+    ai = j;
+  }
+  return out;
+}
+
+// Thứ tự xét các mốc cùng một vị trí.
+const EVENT_ORDER = { U: 0, J: 1, end: 2, 'R.421': 3, 'R.420': 4, 'P.127': 5 };
+const EDGE = 0.5; // mốc cách đầu mục không quá chừng này (m): tính là ở đầu mục (sau khi cắt hồ sơ tại các mốc)
+
+/**
+ * Ước tính "Giới hạn theo luật" cho từng mục của hồ sơ (mảng song song với profile): resolveEstimate(lc, khu) khi mục
+ * không có giới hạn thật (kmh null), đường có ô của bảng và không có biển tốc độ tối đa thật đang có hiệu lực; còn lại
+ * null. Mục có kmh thật không bao giờ có ước tính. Theo đúng cách lúc lái (ZoneTracker, SignedTracker):
+ *  - R.420 → trong (tới R.421). R.421 → ngoài, chỉ trên con đường có biển (rk của mục chứa biển), cùng chiều đi, trong
+ *    ZONE_OUT_MAX m sau biển; về "không biết" khi sang con đường khác, quay đầu (cùng đường mà ngược chiều, hay
+ *    opts.reversals), qua quãng không có dữ liệu dài hơn ZONE_GAP m (giữa hai mục, hay các mục không khớp được đường).
+ *  - Biển P.127 (opts.limits, kể cả điểm cộng đồng, điểm tự đánh dấu, camera có ghi giới hạn) → không có ước tính tới
+ *    nút giao kế tiếp cách biển hơn JUNCTION_SKIP m (opts.junctions), biển hết ('end'), sang con đường khác hay quay đầu.
+ * Thận trọng ở chỗ có mốc giữa một mục: R.420 hay P.127 giữa mục thì cả mục tính là trong / không có ước tính; R.421 chỉ
+ * có hiệu lực từ mục sau; mục có chỗ "ngoài" hết hiệu lực thì cả mục là "không biết". estimateRoute cắt hồ sơ tại các
+ * mốc để chỗ đổi đúng vị trí.
+ * @param opts { limits: [{ s, code: 'P.127'|'end' }], junctions: [{ s }], reversals: [s] }
+ */
+export function estimateProfile(profile, zones = [], { limits = [], junctions = [], reversals = [] } = {}) {
+  const ev = [
+    ...(zones || []).filter((z) => z.code === 'R.420' || z.code === 'R.421').map((z) => ({ s: z.s, c: z.code })),
+    ...(limits || []).filter((z) => z.code === 'P.127' || z.code === 'end').map((z) => ({ s: z.s, c: z.code })),
+    ...(junctions || []).map((z) => ({ s: z.s, c: 'J' })),
+    ...(reversals || []).map((s) => ({ s, c: 'U' })),
+  ]
+    .filter((z) => Number.isFinite(z.s))
+    .sort((a, b) => a.s - b.s || EVENT_ORDER[a.c] - EVENT_ORDER[b.c]);
+  let zone = 'unknown';
+  let rk = null; // con đường của trạng thái "ngoài"
+  let outUntil = Infinity;
+  let outWays = new Map(); // đường → chiều đi, từ khi "ngoài"
+  let nullRun = 0;
+  let signed = null; // { s, rk, ways }
+  let k = 0;
+  let prev = null; // mục trước: { sB, erk, wayId, dir }
+  const out = [];
+  const unknown = () => {
+    zone = 'unknown';
+    rk = null;
+  };
+  // Áp một mốc; erk/wayId/dir: con đường, đường và chiều đi ở chỗ mốc (null: lấy theo mục kế tiếp).
+  const apply = (z, erk, wayId, dir) => {
+    if (z.c === 'R.420') {
+      zone = 'in';
+      rk = null;
+    } else if (z.c === 'R.421') {
+      zone = 'out';
+      rk = erk;
+      outUntil = z.s + ZONE_OUT_MAX;
+      outWays = new Map(wayId != null && dir ? [[wayId, dir]] : []);
+      nullRun = 0;
+    } else if (z.c === 'U') {
+      if (zone === 'out') unknown();
+      signed = null;
+    } else if (z.c === 'P.127') {
+      signed = { s: z.s, rk: erk, ways: new Map(wayId != null && dir ? [[wayId, dir]] : []) };
+    } else if (z.c === 'end') {
+      signed = null;
+    } else if (z.c === 'J' && signed && z.s - signed.s > JUNCTION_SKIP) {
+      signed = null;
+    }
+  };
+  // Cùng một đường mà ngược chiều đã đi: quay đầu.
+  const reversedOn = (ways, wayId, dir) => {
+    if (wayId == null || !dir) return false;
+    const was = ways.get(wayId);
+    ways.set(wayId, dir);
+    return Boolean(was && was !== dir);
+  };
+  for (const e of profile || []) {
+    const [sA, sB, kmh, wayId, dir, , lc, erk] = e;
+    const touching = prev && Math.abs(prev.sB - sA) < 1;
+    // 1. Mốc trước mục này (trong quãng hở, hay đúng đầu mục): con đường là của mục trước nếu liền kề, không thì lấy
+    //    theo mục này.
+    if (prev && sA - prev.sB > ZONE_GAP && zone === 'out') unknown(); // quãng không có dữ liệu: có thể có biển không thấy
+    while (k < ev.length && ev[k].s <= sA + EDGE) {
+      const z = ev[k++];
+      if (touching && z.s <= prev.sB + EDGE) apply(z, prev.erk, prev.wayId, prev.dir);
+      else apply(z, null, null, 0);
+    }
+    // 2. Trạng thái mang từ trước sang mục này.
+    if (zone === 'out') {
+      if (sA >= outUntil) unknown();
+      else if (!erk) {
+        nullRun += sB - sA;
+        if (nullRun > ZONE_GAP) unknown();
+      } else {
+        nullRun = 0;
+        if (rk == null) rk = erk;
+        if (erk !== rk || reversedOn(outWays, wayId, dir)) unknown();
+      }
+    }
+    if (signed && erk) {
+      if (signed.rk == null) signed.rk = erk;
+      if (erk !== signed.rk || reversedOn(signed.ways, wayId, dir)) signed = null;
+    }
+    const zoneStart = zone;
+    const signedStart = signed != null;
+    // 3. Mốc giữa mục.
+    let anyIn = false;
+    let broken = false;
+    let signedHere = false;
+    while (k < ev.length && ev[k].s < sB) {
+      const z = ev[k++];
+      apply(z, erk, wayId, dir);
+      if (z.c === 'R.420') anyIn = true;
+      if (z.c === 'U' && zoneStart === 'out') broken = true;
+      if (z.c === 'P.127') signedHere = true;
+    }
+    if (zone === 'out' && outUntil < sB) {
+      if (zoneStart === 'out') broken = true;
+      unknown();
+    }
+    const here = anyIn ? 'in' : zoneStart === 'out' && (broken || zone !== 'out') ? 'unknown' : zoneStart;
+    const suppressed = signedStart || signedHere;
+    out.push(kmh == null && lc && !suppressed ? resolveEstimate(lc, { zone: here, src: here === 'unknown' ? null : 'sign' }) : null);
+    prev = { sB, erk, wayId, dir };
+  }
+  return out;
+}
+
+/** Cắt các mục của hồ sơ tại các vị trí cuts (m) nằm hẳn bên trong mục; mục mới giữ nguyên mọi trường khác. */
+export function splitProfile(profile, cuts) {
+  const cs = [...new Set((cuts || []).filter(Number.isFinite))].sort((a, b) => a - b);
+  const out = [];
+  let k = 0;
+  for (const e of profile || []) {
+    while (k < cs.length && cs[k] <= e[0] + EDGE) k++;
+    let a = e[0];
+    for (let j = k; j < cs.length && cs[j] < e[1] - EDGE; j++) {
+      out.push([a, cs[j], ...e.slice(2)]);
+      a = cs[j];
+    }
+    out.push([a, e[1], ...e.slice(2)]);
+  }
+  return out;
+}
+
+/**
+ * Hồ sơ đã cắt tại các mốc (biển, nút giao, quay đầu, chỗ "ngoài" hết hiệu lực) và ước tính song song với nó, rồi gộp
+ * lại các mục liền nhau giống hệt nhau (cùng trường, cùng ước tính) → { profile, est }. Vị trí đổi ước tính đúng chỗ
+ * biển thay vì ở đầu mục kế tiếp; giới hạn thật, đường, chiều của từng chỗ không đổi.
+ * @param events { zones, limits, junctions, reversals } như estimateProfile
+ */
+export function estimateRoute(profile, { zones = [], limits = [], junctions = [], reversals = [] } = {}) {
+  const cuts = [
+    ...(zones || []).map((z) => z.s),
+    ...(zones || []).filter((z) => z.code === 'R.421').map((z) => z.s + ZONE_OUT_MAX),
+    ...(limits || []).map((z) => z.s),
+    ...(junctions || []).map((z) => z.s),
+    ...(reversals || []),
+  ];
+  const cut = splitProfile(profile, cuts);
+  const est = estimateProfile(cut, zones, { limits, junctions, reversals });
+  const p = [];
+  const e = [];
+  const sig = (entry, x) => JSON.stringify([entry.slice(2), x]);
+  cut.forEach((entry, i) => {
+    const last = p[p.length - 1];
+    if (last && Math.abs(last[1] - entry[0]) < 1 && sig(last, e[e.length - 1]) === sig(entry, est[i])) last[1] = entry[1];
+    else {
+      p.push([...entry]);
+      e.push(est[i]);
+    }
+  });
+  return { profile: p, est: e };
+}
+
+/** Tính năng "Giới hạn theo luật (ước tính)" có bật không (mặc định bật, như cài đặt của ứng dụng). */
+export const legalOn = (settings) => !settings || settings.legalLimit !== false;
 
 /** Giới hạn (km/h) ở vị trí s theo hồ sơ, hoặc null khi không biết. */
 export function limitAt(profile, s) {
@@ -198,13 +415,21 @@ export function limitAt(profile, s) {
  * Dòng "Tốc độ tối đa N km/h" ở chỗ giới hạn đã biết đổi khác giới hạn đã biết trước đó (quãng không có dữ liệu ở giữa
  * thì bỏ qua, không đọc lại cùng trị số), như cách bộ máy biển báo nhớ giới hạn gần nhất. Giới hạn đầu tiên đã biết
  * cũng là một dòng. Theo nhóm "Biển tốc độ" của cài đặt.
+ * est (estimateProfile, song song với profile) và cài đặt legalLimit bật: thêm dòng "Giới hạn theo luật (ước tính): N
+ * km/h" (estimate: true) ở chỗ trị số đang dùng (thật hay ước tính) đổi khác. Không có ước tính thì các dòng giống hệt
+ * bản trước. Dòng ước tính không có câu đọc (say: null).
  */
-export function limitRows(profile, settings = null) {
+export function limitRows(profile, settings = null, est = null) {
   const out = [];
   let last = null;
-  for (const [sA, , kmh, wayId, dir, against] of profile || []) {
-    if (kmh == null) continue;
-    if (kmh !== last && !against) {
+  const useEst = Array.isArray(est) && legalOn(settings);
+  (profile || []).forEach(([sA, , kmh, wayId, dir, against], i) => {
+    const e = useEst && kmh == null ? est[i] || null : null;
+    if (kmh == null && !e) return;
+    const eff = kmh != null ? kmh : e.mw ? 'e:mw' : `e:${e.n}`;
+    if (eff !== last && !against && e) {
+      if (categoryEnabled('speed', settings)) out.push(estimateRow(e, wayId, dir, sA));
+    } else if (eff !== last && !against) {
       const f = derived('speedChange', { n: kmh });
       if (f && categoryEnabled(f.cat, settings)) {
         out.push({
@@ -227,9 +452,34 @@ export function limitRows(profile, settings = null) {
         });
       }
     }
-    last = kmh;
-  }
+    last = eff;
+  });
   return out;
+}
+
+/** Dòng "Giới hạn theo luật (ước tính)" của danh sách trên tuyến (chữ thuần, không có hình biển). */
+function estimateRow(e, wayId, dir, s) {
+  const title = e.mw ? `Cao tốc: theo biển, tối đa ${e.max} km/h` : `Giới hạn theo luật (ước tính): ${e.n} km/h`;
+  return {
+    key: `w${wayId}:legal:${dir}`,
+    kind: 'legal',
+    code: null,
+    title,
+    say: null,
+    cat: 'speed',
+    art: null,
+    value: e.mw ? null : e.n,
+    derived: true,
+    note: estimateText(e),
+    coord: null,
+    dup: `legal|${e.mw ? 'mw' : e.n}`,
+    junction: null,
+    s,
+    n: 1,
+    profile: true,
+    estimate: true,
+    motorway: Boolean(e.mw),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -279,7 +529,15 @@ export class RouteEvaluator {
       .map((j) => {
         const cells = routeCells(j.route);
         const windows = routeWindows(j.route).map((w) => ({ ...w, status: 'todo', result: null, stale: false }));
-        return { id: j.id, route: j.route, primary: Boolean(j.primary), cells, windows, total: lengthOfRoute(j.route) };
+        return {
+          id: j.id,
+          route: j.route,
+          primary: Boolean(j.primary),
+          cells,
+          windows,
+          total: lengthOfRoute(j.route),
+          reversals: routeReversals(j.route),
+        };
       })
       .sort((a, b) => Number(b.primary) - Number(a.primary));
     this.points.clear();
@@ -404,11 +662,12 @@ export class RouteEvaluator {
             length: w.s1 - w.s0,
             vehicle: this.opts.vehicle,
             settings: this.opts.settings,
+            motoKind: this.opts.settings?.motoKind === 'moped' ? 'moped' : 'motorcycle',
             now: nowAt(w.s0),
             nowAt,
           });
         } catch {
-          res = { items: [], pieces: [] };
+          res = { items: [], pieces: [], zones: [], limits: [], junctions: [] };
         }
         w.result = res;
         w.status = 'done';
@@ -452,19 +711,30 @@ export class RouteEvaluator {
   }
 
   /**
-   * Kết quả hiện có của một tuyến: { items, profile, evaluated (m đã xét), missing (m chưa có dữ liệu), stale (m dùng dữ
-   * liệu cũ), total, done (không còn đoạn chờ xét), cells, known (số ô đã biết tình trạng) }.
+   * Kết quả hiện có của một tuyến: { items, profile, zones, limits, junctions, reversals, est, evaluated (m đã xét),
+   * missing (m chưa có dữ liệu), stale (m dùng dữ liệu cũ), total, done (không còn đoạn chờ xét), cells, known (số ô đã
+   * biết tình trạng) }. zones: biển R.420/R.421 trên tuyến; limits: biển P.127, DP.134/DP.135; junctions: nút giao làm
+   * hết P.127; reversals: chỗ tuyến quay đầu; est: ước tính "Giới hạn theo luật" song song với profile (estimateRoute:
+   * khi bật tính năng, profile được cắt tại các mốc rồi gộp lại). Trang tính lại est với điểm cộng đồng, điểm tự đánh
+   * dấu và camera có ghi giới hạn (routeView của routescanctl.js).
    */
   summaryOf(job) {
     const parts = job.windows.filter((w) => w.status === 'done' && w.result).map((w) => ({ window: w, ...w.result }));
-    const profile = limitProfile(parts);
+    const zones = mergeZones(parts);
+    const limits = mergeEvents(parts, 'limits');
+    const junctions = mergeEvents(parts, 'junctions');
+    const reversals = job.reversals || [];
+    let profile = limitProfile(parts);
+    let est;
+    if (legalOn(this.opts.settings)) ({ profile, est } = estimateRoute(profile, { zones, limits, junctions, reversals }));
+    else est = estimateProfile(profile, zones);
     const items = mergeRouteItems(parts).map((it) => {
       const w = parts.find((p) => it.s >= p.window.ownStart && it.s < p.window.ownEnd);
       const row = { ...it, group: signGroup(it) };
       if (w && w.window.stale) row.stale = true;
       return row;
     });
-    const rows = [...items, ...limitRows(profile, this.opts.settings).map((r) => ({ ...r, group: 'limit' }))].sort((a, b) => a.s - b.s);
+    const rows = [...items, ...limitRows(profile, this.opts.settings, est).map((r) => ({ ...r, group: 'limit' }))].sort((a, b) => a.s - b.s);
     let evaluated = 0;
     let missing = 0;
     let stale = 0;
@@ -477,6 +747,11 @@ export class RouteEvaluator {
     return {
       items: rows,
       profile,
+      zones,
+      limits,
+      junctions,
+      reversals,
+      est,
       evaluated,
       missing,
       stale,
@@ -528,9 +803,12 @@ const SIGN_GROUPS = new Set(['limit', 'prohibit', 'warning', 'priority', 'signal
 
 /**
  * Tóm tắt cho thẻ tuyến: { cameras, signs, limitMin, limitMax, limitCoverage (0..1 của phần đã xét), scanned (0..1 của
- * cả tuyến), missing (0..1 chưa có dữ liệu) }. rows: danh sách cuối cùng (có group); profile: hồ sơ tốc độ.
+ * cả tuyến), missing (0..1 chưa có dữ liệu), estMin, estMax, estCoverage, estMotorway, estUnknownCoverage (0..1: phần
+ * có ước tính mà không biết trong hay ngoài khu đông dân cư, không kể cao tốc) }. rows: danh sách cuối cùng (có
+ * group); profile: hồ sơ tốc độ. est (estimateProfile) và legal (cài đặt legalLimit): khoảng "theo luật (ước tính)",
+ * chỉ tính số phủ ít nhất LIMIT_MIN_SPAN m như khoảng thật; legal false hay không có est: null, 0, false.
  */
-export function summarize(rows, profile, { evaluated = 0, missing = 0, total = 0 } = {}) {
+export function summarize(rows, profile, { evaluated = 0, missing = 0, total = 0, est = null, legal = true } = {}) {
   let cameras = 0;
   let signs = 0;
   for (const r of rows || []) {
@@ -546,6 +824,23 @@ export function summarize(rows, profile, { evaluated = 0, missing = 0, total = 0
     span.set(kmh, (span.get(kmh) || 0) + (b - a));
   }
   const values = [...span].filter(([, len]) => len >= LIMIT_MIN_SPAN).map(([v]) => v);
+  const eSpan = new Map();
+  let eKnown = 0;
+  let mwLen = 0;
+  let unknownLen = 0;
+  if (legal && Array.isArray(est)) {
+    (profile || []).forEach(([a, b, kmh], i) => {
+      const e = kmh == null ? est[i] : null;
+      if (!e) return;
+      eKnown += b - a;
+      if (e.mw) mwLen += b - a;
+      else {
+        eSpan.set(e.n, (eSpan.get(e.n) || 0) + (b - a));
+        if (e.zone === 'unknown') unknownLen += b - a;
+      }
+    });
+  }
+  const eValues = [...eSpan].filter(([, len]) => len >= LIMIT_MIN_SPAN).map(([v]) => v);
   return {
     cameras,
     signs,
@@ -554,6 +849,11 @@ export function summarize(rows, profile, { evaluated = 0, missing = 0, total = 0
     limitCoverage: evaluated > 0 ? Math.min(1, known / evaluated) : 0,
     scanned: total > 0 ? Math.min(1, evaluated / total) : 0,
     missing: total > 0 ? Math.min(1, missing / total) : 0,
+    estMin: eValues.length ? Math.min(...eValues) : null,
+    estMax: eValues.length ? Math.max(...eValues) : null,
+    estCoverage: evaluated > 0 ? Math.min(1, eKnown / evaluated) : 0,
+    estMotorway: mwLen >= LIMIT_MIN_SPAN,
+    estUnknownCoverage: evaluated > 0 ? Math.min(1, unknownLen / evaluated) : 0,
   };
 }
 
@@ -571,6 +871,13 @@ export function summaryText(sum, st = {}) {
   if (sum && sum.limitMin != null) {
     parts.push(sum.limitMin === sum.limitMax ? `giới hạn ${sum.limitMin} km/h` : `giới hạn ${sum.limitMin}–${sum.limitMax} km/h`);
   }
+  // Giới hạn theo luật (ước tính) trên quãng bản đồ không ghi giới hạn: luôn kèm chữ "theo luật (ước tính)".
+  if (sum && sum.estMin != null) {
+    const range = sum.estMin === sum.estMax ? `${sum.estMin} km/h` : `${sum.estMin}–${sum.estMax} km/h`;
+    parts.push(`${sum.limitMin != null ? '' : 'giới hạn '}${range} theo luật (ước tính)`);
+  }
+  // Cao tốc không ghi giới hạn: không phải ước tính một con số, chỉ là trần theo luật (giá trị thật là biển của tuyến).
+  if (sum && sum.estMotorway) parts.push(`cao tốc theo biển, tối đa ${MOTORWAY_MAX} km/h`);
   const progress = st.progress ?? sum?.scanned ?? 0;
   if (!parts.length && st.scanning) return `Đang kiểm tra biển báo trên tuyến… ${pct(progress)}`;
   let text = parts.length ? `Trên tuyến: ${parts.join(' · ')}` : 'Trên tuyến: chưa có biển hay camera nào trong dữ liệu';

@@ -221,7 +221,12 @@ test('dữ liệu thật: danh sách tuyến khớp bộ máy biển báo lúc d
     for (const hour of [7, 10]) {
       for (const [name, route] of [['thẳng', ROUTE], ['rẽ trái', ROUTE_TURN]]) {
         const label = `${name} ${vehicle} ${hour}h`;
-        const { res } = await evaluate(route, REC, { vehicle, departAt: at(hour).getTime() });
+        // So với bộ máy lúc lái khi tắt "Giới hạn theo luật (ước tính)": ước tính không phải mục của bộ máy biển báo.
+        const { res } = await evaluate(route, REC, { vehicle, departAt: at(hour).getTime(), settings: { ...ALL_ON, legalLimit: false } });
+        // Bật tính năng: mọi dòng không phải dòng giới hạn vẫn y như vậy.
+        const { res: on } = await evaluate(route, REC, { vehicle, departAt: at(hour).getTime() });
+        assert.deepEqual(on.items.filter((r) => !r.profile), res.items.filter((r) => !r.profile), label);
+        assert.ok(!res.items.some((r) => r.estimate), label);
         assert.equal(res.missing, 0, label);
         assert.ok(Math.abs(res.evaluated - route.cum.at(-1)) < 1, label);
         assert.ok(res.done, label);
@@ -863,7 +868,8 @@ test('mất mạng: xét được cả tuyến từ dữ liệu đã lưu, khôn
   assert.equal(snap.results.a.missing, 0);
   const rows = combineRows(snap.results.a.items, routePoints(ROUTE, snap.points, {}));
   assert.ok(rows.length >= 15);
-  assert.match(cardLine(snap, 'a', rows), /^Trên tuyến: \d+ biển · giới hạn 50–60 km\/h$/);
+  assert.match(cardLine(snap, 'a', rows), /^Trên tuyến: \d+ biển · giới hạn 50–60 km\/h · 60 km\/h theo luật \(ước tính\)$/);
+  assert.match(cardLine(snap, 'a', rows, { legal: false }), /^Trên tuyến: \d+ biển · giới hạn 50–60 km\/h$/);
   // Tuyến kéo dài sang ô chưa từng tải (phía Bắc): phần đó chưa có dữ liệu, không có mục nào ở đó.
   const longer = makeRoute([...FX.route.coords, ...line(FX.route.coords.at(-1), 0, 4000).slice(1)]);
   sc.start([{ id: 'b', route: longer }], { primaryId: 'b', settings: ALL_ON });

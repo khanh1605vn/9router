@@ -129,12 +129,21 @@ object BridgeMessageParser {
         if (ts < (nowMs - L.MAX_CLOCK_SKEW_MS).toDouble() || ts > (nowMs + L.MAX_CLOCK_SKEW_MS).toDouble()) {
             return ParseResult.Rejected("bad-ts")
         }
+        val limitKmh = num(o, "limit", L.MIN_LIMIT_KMH.toDouble(), L.MAX_LIMIT_KMH.toDouble())?.let { Math.round(it).toInt() }
+        val overSpeed = o.opt("overSpeed") == true
+        // Giới hạn theo luật (ước tính): chỉ khi không có giới hạn thật; estOver không bao giờ cùng lúc với overSpeed
+        // (carbridge.js boundState có cùng các quy tắc). Chỉ số và true/false, không có chuỗi nào mới.
+        val estLimitKmh = if (limitKmh == null) {
+            num(o, "estLimit", L.MIN_LIMIT_KMH.toDouble(), L.MAX_LIMIT_KMH.toDouble())?.let { Math.round(it).toInt() }
+        } else {
+            null
+        }
         val state = CarState(
             ts = ts.toLong(),
             speedKmh = num(o, "speed", 0.0, L.MAX_SPEED_KMH),
             speedSource = enumOf(o.opt("speedSource"), CarState.SpeedSource.entries) { it.key },
-            limitKmh = num(o, "limit", L.MIN_LIMIT_KMH.toDouble(), L.MAX_LIMIT_KMH.toDouble())?.let { Math.round(it).toInt() },
-            overSpeed = o.opt("overSpeed") == true,
+            limitKmh = limitKmh,
+            overSpeed = overSpeed,
             position = (o.opt("position") as? JSONObject)?.let { position(it, nowMs) },
             alerts = alerts(o.opt("alerts")),
             maneuver = (o.opt("maneuver") as? JSONObject)?.let(::maneuver),
@@ -142,6 +151,9 @@ object BridgeMessageParser {
             nearbyRoads = roads(o.opt("nearbyRoads")),
             camera = enumOf(o.opt("camera"), CarState.CameraStatus.entries) { it.key } ?: CarState.CameraStatus.OFF,
             obd = enumOf(o.opt("obd"), CarState.ObdStatus.entries) { it.key } ?: CarState.ObdStatus.OFF,
+            estLimitKmh = estLimitKmh,
+            estMotorway = estLimitKmh != null && o.opt("estMotorway") == true,
+            estOver = estLimitKmh != null && !overSpeed && o.opt("estOver") == true,
         )
         return ParseResult.Ok(InboundMessage.State(state))
     }

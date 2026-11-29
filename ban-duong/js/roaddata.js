@@ -6,6 +6,7 @@
 // (kể cả khi mất mạng, dù cũ tới đâu); có mạng mà ô đã quá 6 giờ thì được tải lại ngầm, xong là thay vào ngay.
 
 import { angleDiff, bearing, distance, projectOnSegment } from './geo.js';
+import { LEGAL_WAYS, maybeZoneSign, ZONE_RE } from './legalspeed.js';
 
 export const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -32,6 +33,7 @@ const MAX_CELLS = 16;
 // 4: cấm xe theo giờ (*:conditional), giới hạn tốc độ theo chiều (cf/cb/mf/mb), minspeed, ford, toll trên đường; cấm rẽ
 // có "via" là đường; hướng camera; trạm thu phí vẽ thành vùng; camera đọc biển số (ALPR); quan hệ enforcement đầy đủ hơn.
 // 5: cờ cx/mx (đường có maxspeed riêng cho ô tô / xe máy); camera đọc biển số (ALPR) chỉ khi là camera giao thông.
+// ln/dc/z/e (giới hạn theo luật) không đổi phiên bản: bản ghi cũ không có e nên chưa có ước tính cho tới lần làm mới ngầm.
 export const CACHE_VERSION = 5;
 // matchWay: đường thuộc hành lang vừa dựng được cộng chừng này (m) vào điểm, để một lần định vị lệch không làm
 // nhảy sang đường song song. 8 m xấp xỉ bằng, có chỗ còn lớn hơn, khoảng cách thật giữa hai đường song song cùng
@@ -230,7 +232,51 @@ function parseWay(el) {
   if (OWN_SPEED_KEYS.motorcycle.some((k) => tags[k] != null)) way.mx = 1;
   const t = pickTags(tags, keepWayTag, MAX_TAG_LEN);
   if (t) way.t = t;
+  Object.assign(way, legalFields(tags));
   return way;
+}
+
+// Thẻ có thể ghi khu đông dân cư của đường (VN:urban / VN:rural), theo thứ tự xét.
+const ZONE_KEYS = ['maxspeed', 'maxspeed:type', 'source:maxspeed', 'zone:traffic', 'zone:maxspeed'];
+// maxspeed hay maxspeed:type chỉ ghi khu (VN:urban, VN:rural) thì vẫn được ước tính; mọi khoá maxspeed* khác (con số,
+// none, signals, theo giờ, theo chiều, theo loại xe, advisory…) thì không.
+const ZONE_ONLY_KEYS = new Set(['maxspeed', 'maxspeed:type']);
+const LANES_RE = /^\d{1,2}$/;
+
+/**
+ * Các trường cho "Giới hạn theo luật (ước tính)" (js/legalspeed.js), chỉ ghi khi đường được phép ước tính:
+ * e: 1 (hạng đường có trong bảng và không có thẻ maxspeed* nào ngoài dạng khu VN:urban/VN:rural; source:maxspeed khác
+ * dạng khu, ví dụ "sign", cũng không: người vẽ nói ở đó có biển); ln: số làn 1–12 (chỉ chữ số); dc: 1 khi
+ * dual_carriageway=yes; z: 'u' | 'r' khi thẻ ghi khu (có cả hai thì 'u', mức thấp hơn).
+ */
+function legalFields(tags) {
+  if (!LEGAL_WAYS.has(tags.highway)) return {};
+  for (const k of Object.keys(tags)) {
+    if (!/^maxspeed(:|$)/.test(k)) continue;
+    if (!(ZONE_ONLY_KEYS.has(k) && ZONE_RE.test(String(tags[k])))) return {};
+  }
+  const src = tags['source:maxspeed'];
+  if (src != null && !ZONE_RE.test(String(src))) return {};
+  const out = { e: 1 };
+  const lanes = tags.lanes;
+  if (typeof lanes === 'string' && LANES_RE.test(lanes)) {
+    const n = Number(lanes);
+    if (n >= 1 && n <= 12) out.ln = n;
+  }
+  if (tags.dual_carriageway === 'yes') out.dc = 1;
+  let z = null;
+  for (const k of ZONE_KEYS) {
+    const m = ZONE_RE.exec(String(tags[k] ?? ''));
+    if (!m) continue;
+    const v = m[1].toLowerCase() === 'urban' ? 'u' : 'r';
+    if (v === 'u') {
+      z = 'u';
+      break;
+    }
+    z = z ?? v;
+  }
+  if (z) out.z = z;
+  return out;
 }
 
 /**
@@ -1197,6 +1243,14 @@ export class RoadData {
       }
     }
     return out;
+  }
+
+  /**
+   * Có nút có thể là biển R.420 / R.421 (khu đông dân cư) trong bán kính (m) không: phép thử rẻ trước khi gọi mapItems
+   * cho "Giới hạn theo luật (ước tính)". Nhận nhầm chỉ tốn một lần gọi mapItems.
+   */
+  hasZoneSign(coord, radius) {
+    return this.featsNear(coord, radius).some((f) => maybeZoneSign(f.tags));
   }
 
   /** Các nút biển báo trong bán kính (m) quanh vị trí (bán kính nhỏ, tối đa vài km). */

@@ -193,6 +193,8 @@ class MapRenderer internal constructor(
                 speedUnknown = carContext.getString(R.string.car_map_speed_unknown),
                 gpsOnly = carContext.getString(R.string.car_map_gps_only),
                 positionStale = carContext.getString(R.string.car_map_position_stale),
+                estimate = carContext.getString(R.string.car_map_estimate),
+                motorway = carContext.getString(R.string.car_map_motorway),
                 alertLine = { t, d ->
                     carContext.getString(
                         R.string.car_alert_line, t,

@@ -105,6 +105,38 @@ class MapPainterTest {
         assertNotEquals(Color.WHITE, stale.getPixel(138, 416))
     }
 
+    /**
+     * Giới hạn theo luật (ước tính): đĩa xám viền nét đứt ở chỗ biển giới hạn, không có vòng đỏ của biển thật; quá mức
+     * ước tính chỉ vẽ viền vàng nét đứt quanh ô tốc độ, nền ô không đỏ.
+     */
+    @Test
+    fun estimateIsGreyDashedNeverRed() {
+        val p = MapStyle.LIGHT
+        val real = draw(frame(state()))
+        assertEquals(0xFFD32F2F.toInt(), real.getPixel(138, 436 - 27))
+        val est = state().copy(limitKmh = null, estLimitKmh = 50, estOver = true)
+        val bmp = draw(frame(est))
+        assertEquals(p.estimateFill, bmp.getPixel(138, 416))
+        for (dy in 24..30) assertNotEquals("không có vòng đỏ", 0xFFD32F2F.toInt(), bmp.getPixel(138, 436 - dy))
+        for (dx in 24..30) assertNotEquals("không có vòng đỏ", 0xFFD32F2F.toInt(), bmp.getPixel(138 + dx, 436))
+        val box = bmp.getPixel(16, 410)
+        assertNotEquals(p.overSpeed, box)
+        assertTrue("nền ô tốc độ vẫn sáng", Color.red(box) > 0xF0 && Color.green(box) > 0xF0 && Color.blue(box) > 0xF0)
+        assertTrue("viền vàng nét đứt", (404..468).any { y -> (10..14).any { x -> bmp.getPixel(x, y) == p.estimateOver } })
+        // Không quá mức ước tính: không có viền vàng.
+        val calm = draw(frame(est.copy(estOver = false)))
+        assertFalse((404..468).any { y -> (10..14).any { x -> calm.getPixel(x, y) == p.estimateOver } })
+        // Cao tốc, chế độ tối: vẫn xám, không đỏ.
+        val mw = draw(frame(est.copy(estLimitKmh = 120, estMotorway = true, estOver = false), dark = true))
+        assertEquals(MapStyle.DARK.estimateFill, mw.getPixel(138, 416))
+        // Dữ liệu cũ: không vẽ ước tính.
+        val stale = draw(frame(est, fresh = CarStateStore.Freshness.STALE))
+        assertNotEquals(p.estimateFill, stale.getPixel(138, 416))
+        // Có giới hạn thật thì ước tính (nếu có) bị bỏ qua: vẫn là biển trắng viền đỏ.
+        val both = draw(frame(state().copy(estLimitKmh = 50, estOver = true)))
+        assertEquals(Color.WHITE, both.getPixel(138, 416))
+    }
+
     /** Ô tốc độ và biển giới hạn đặt theo vùng ổn định (không nhảy chỗ khi máy chủ hiện/ẩn dải nút). */
     @Test
     fun speedBoxFollowsStableArea() {
