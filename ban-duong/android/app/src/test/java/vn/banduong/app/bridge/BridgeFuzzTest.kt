@@ -145,7 +145,10 @@ class BridgeFuzzTest {
             6 -> JSONArray().apply { repeat(rnd.nextInt(0, 5)) { put(anyValue(depth + 1)) } }
             else -> JSONObject().apply { repeat(rnd.nextInt(0, 5)) { put(listOf("lat", "lon", "text", "distance", "icon", "points", "highway", "kind")[rnd.nextInt(8)], anyValue(depth + 1)) } }
         }
-        val keys = listOf("speed", "speedSource", "limit", "overSpeed", "position", "alerts", "maneuver", "route", "nearbyRoads", "camera", "obd")
+        val keys = listOf(
+            "speed", "speedSource", "limit", "overSpeed", "position", "alerts", "maneuver", "route", "nearbyRoads", "camera", "obd",
+            "estLimit", "estMotorway", "estOver",
+        )
         repeat(3000) {
             val o = JSONObject().put("v", 1).put("type", "state").put("ts", now)
             for (k in keys) if (rnd.nextBoolean()) o.put(k, anyValue(0))
@@ -367,6 +370,10 @@ class BridgeFuzzTest {
     private fun checkBounds(s: CarState) {
         s.speedKmh?.let { assertTrue(it in 0.0..BridgeLimits.MAX_SPEED_KMH) }
         s.limitKmh?.let { assertTrue(it in BridgeLimits.MIN_LIMIT_KMH..BridgeLimits.MAX_LIMIT_KMH) }
+        s.estLimitKmh?.let { assertTrue(it in BridgeLimits.MIN_LIMIT_KMH..BridgeLimits.MAX_LIMIT_KMH) }
+        if (s.limitKmh != null) assertEquals(null, s.estLimitKmh)
+        if (s.estOver) assertTrue(s.estLimitKmh != null && !s.overSpeed)
+        if (s.estMotorway) assertTrue(s.estLimitKmh != null)
         s.position?.let {
             assertTrue(it.lat in -90.0..90.0 && it.lon in -180.0..180.0)
             it.heading?.let { h -> assertTrue(h in 0.0..360.0) }

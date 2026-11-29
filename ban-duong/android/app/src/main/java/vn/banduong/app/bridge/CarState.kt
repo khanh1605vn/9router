@@ -23,6 +23,15 @@ data class CarState(
     val nearbyRoads: List<Road>,
     val camera: CameraStatus,
     val obd: ObdStatus,
+    /**
+     * Giới hạn theo luật (ước tính), km/h: chỉ khi [limitKmh] là null (bản đồ không có giới hạn). Không phải biển thật:
+     * vẽ khác hẳn biển giới hạn, không bao giờ làm [overSpeed]. Trên cao tốc ([estMotorway]) là trần 120 km/h.
+     */
+    val estLimitKmh: Int? = null,
+    /** Cao tốc: "theo biển, tối đa [estLimitKmh]"; chỉ true khi có [estLimitKmh]. */
+    val estMotorway: Boolean = false,
+    /** Đang chạy quá mức ước tính: chỉ đổi viền ô tốc độ (vàng, nét đứt); không bao giờ cùng lúc với [overSpeed]. */
+    val estOver: Boolean = false,
 ) {
     enum class SpeedSource(val key: String) { GPS("gps"), OBD("obd") }
 

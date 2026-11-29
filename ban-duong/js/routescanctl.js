@@ -6,9 +6,20 @@
 // worker thì chạy ngay trên trang, từng bước nhỏ.
 
 import { bearing, projectOnSegment } from './geo.js';
-import { ALERT_DUP_M, describePoint, pointApplies, sameThing, SETTING_OF, sourceRank } from './alerts.js';
+import { ALERT_DUP_M, describePoint, pointApplies, pointLimit, sameThing, SETTING_OF, sourceRank } from './alerts.js';
 import { readCachedCell, RoadData, writeCachedCell } from './roaddata.js';
-import { codeLine, limitAt, ROUTE_POINT_NEAR, RouteEvaluator, SAME_KIND_GAP, summarize, summaryText } from './routescan.js';
+import {
+  codeLine,
+  estimateRoute,
+  legalOn,
+  limitAt,
+  limitRows,
+  ROUTE_POINT_NEAR,
+  RouteEvaluator,
+  SAME_KIND_GAP,
+  summarize,
+  summaryText,
+} from './routescan.js';
 
 // ---------------------------------------------------------------------------------------------
 // Điểm cảnh báo dọc tuyến
@@ -139,6 +150,8 @@ export function routePoints(route, points, { settings = null, profile = null } =
       code: item?.type === 'speed-limit' ? 'P.127' : item?.type === 'sign' ? item.code || null : null,
       value: item?.type === 'speed-limit' ? (item.value ?? null) : null,
       countAsSign: item?.type === 'speed-limit' || item?.type === 'sign',
+      // Biển tốc độ tối đa thật (camera có ghi giới hạn, điểm cộng đồng, điểm tự đánh dấu): không có ước tính sau đó.
+      signLimit: pointLimit(p),
     };
   });
 }
@@ -729,11 +742,39 @@ export function scanState(snap, res) {
   return { scanning, progress, paused: snap.status === 'paused' };
 }
 
-/** Câu trên thẻ tuyến cho tuyến id (snap: RouteScanner.snapshot(); rows: combineRows của tuyến đó). */
-export function cardLine(snap, id, rows) {
-  const res = snap.results?.[id];
+/**
+ * Các dòng của một tuyến và kết quả dùng cho tóm tắt → { rows, res }. res là kết quả của bộ quét (summaryOf); khi có
+ * điểm là biển tốc độ tối đa thật (camera có ghi giới hạn, điểm cộng đồng, điểm tự đánh dấu, routePoints signLimit) và
+ * tính năng "Giới hạn theo luật (ước tính)" bật, hồ sơ và ước tính được tính lại (estimateRoute) với các điểm đó như biển
+ * P.127, và các dòng giới hạn của hồ sơ dựng lại: sau biển thật không có dòng ước tính. Tắt tính năng: bỏ dòng ước tính.
+ * @param points điểm bản đồ (không có đường ngang), điểm tự đánh dấu, điểm cộng đồng
+ */
+export function routeView(res, route, points, settings = null) {
+  if (!res || !route) return { rows: [], res };
+  const pts = routePoints(route, points, { settings, profile: res.profile });
+  const legal = legalOn(settings);
+  let view = res;
+  let items = legal ? res.items : res.items.filter((r) => !r.estimate);
+  const pointLimits = pts.filter((p) => p.signLimit != null).map((p) => ({ s: p.s, code: 'P.127', key: p.key }));
+  if (legal && pointLimits.length && Array.isArray(res.profile)) {
+    const limits = [...(res.limits || []), ...pointLimits].sort((a, b) => a.s - b.s);
+    const { profile, est } = estimateRoute(res.profile, { zones: res.zones, limits, junctions: res.junctions, reversals: res.reversals });
+    view = { ...res, profile, est, limits };
+    const lim = limitRows(profile, settings, est).map((r) => ({ ...r, group: 'limit' }));
+    items = [...res.items.filter((r) => !r.profile), ...lim].sort((a, b) => a.s - b.s);
+  }
+  return { rows: combineRows(items, pts), res: view };
+}
+
+/**
+ * Câu trên thẻ tuyến cho tuyến id (snap: RouteScanner.snapshot(); rows: combineRows của tuyến đó). legal: cài đặt
+ * "Giới hạn theo luật (ước tính)" (false thì không có phần "theo luật (ước tính)"). res: kết quả đã tính lại của
+ * routeView (mặc định kết quả của bộ quét).
+ */
+export function cardLine(snap, id, rows, { legal = true, res: view = null } = {}) {
+  const res = view || snap.results?.[id];
   if (!res) return snap.status === 'idle' ? '' : 'Đang kiểm tra biển báo trên tuyến…';
-  const sum = summarize(rows, res.profile, res);
+  const sum = summarize(rows, res.profile, { ...res, legal });
   const st = id === snap.primaryId ? scanState(snap, res) : { scanning: !res.done, progress: res.total ? res.evaluated / res.total : 0 };
   return summaryText(sum, st);
 }

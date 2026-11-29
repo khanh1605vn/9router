@@ -151,7 +151,7 @@ try {
     if (/^Trên tuyến: .*biển/.test(line) && !/đang quét/.test(line)) break;
     await sleep(250);
   }
-  check('dòng trên thẻ tuyến đi từ "đang kiểm tra" tới kết quả', /^Trên tuyến: \d+ biển · giới hạn 50–60 km\/h$/.test(line), lines);
+  check('dòng trên thẻ tuyến đi từ "đang kiểm tra" tới kết quả', /^Trên tuyến: \d+ biển · giới hạn 50–60 km\/h( · 60 km\/h theo luật \(ước tính\))?$/.test(line), lines);
   check('không ghi "0 camera"', !lines.some((l) => /\b0 camera/.test(l)));
   // Lượt tải quanh xe được hai truy vấn cùng lúc (ô quanh xe và ô bên cạnh); bộ quét chỉ chen vào khi không còn lượt nào,
   // và không bao giờ hỏi lại ô vừa có (ô của tuyến được tải đúng một lần).

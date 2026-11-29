@@ -7,14 +7,25 @@ import { MapView } from './mapview.js';
 import { fetchRoutes, RouteError } from './routing.js';
 import { CameraSayGate, RouteTracker } from './tracker.js';
 import { clearRoadCache, freshnessText, RoadData } from './roaddata.js';
-import { AlertEngine, describePoint, overSpeedSay, signSpeech, SpeedMonitor } from './alerts.js';
+import { AlertEngine, describePoint, legalSignItems, overSpeedSay, signSpeech, SpeedMonitor } from './alerts.js';
 import { PRIORITY, voice } from './voice.js';
 import { ADM, reverseGeocode, searchPlaces } from './search.js';
 import { modernizeAddressText } from './admin2025.js';
 import { GLYPH_COLORS, glyphIcon, lineIcon, maneuverIcon } from './icons.js';
 import { SignEngine } from './signengine.js';
+import {
+  estimateCaption,
+  estimateText,
+  estimateValue,
+  maybeLimitSign,
+  maybeZoneSign,
+  MOTO_KINDS,
+  MOTORWAY_MAX,
+  SignedTracker,
+  ZoneTracker,
+} from './legalspeed.js';
 import { codeLine, MAX_ROWS, summarize } from './routescan.js';
-import { cardLine, combineRows, LocalBackend, routePoints, RouteScanner, scanState, sourceText, WorkerBackend } from './routescanctl.js';
+import { cardLine, LocalBackend, routeView, RouteScanner, scanState, sourceText, WorkerBackend } from './routescanctl.js';
 import { categoryEnabled, formatNumberVi, lookupSign, SIGN_CATEGORIES } from './signs.js';
 import { signSvg } from './signart.js';
 import { CameraController, learnedCaption } from './camctl.js';
@@ -119,6 +130,8 @@ const state = {
   lastSavedPos: 0,
   // Cho màn hình Android Auto (js/carbridge.js): số đang hiện trên đồng hồ, vị trí đang hiện, mục trên thanh cảnh báo.
   speedFeed: null, // { kmh, source: 'gps'|'obd', sp (SpeedMonitor.update), at (ms) }
+  zone: null, // { zone, src } của ZoneTracker (khu đông dân cư theo biển trên bản đồ), null khi không xét
+  signed: null, // { active, n } của SignedTracker (biển tốc độ tối đa thật vừa đi qua), null khi không xét
   shown: null, // lần định vị đang hiện (đã bám tuyến khi dẫn đường)
   alertFeed: null, // { point: AlertEngine.update().active, signs: SignEngine.update() }
   camFeed: 'off', // trạng thái camera nhận diện biển theo hợp đồng (cameraStatus), cập nhật qua camctl.onChange
@@ -131,6 +144,10 @@ const roads = new RoadData();
 const alerts = new AlertEngine();
 const signs = new SignEngine();
 let speedMon = new SpeedMonitor();
+// Khu đông dân cư theo biển R.420/R.421 có trên bản đồ, cho "Giới hạn theo luật (ước tính)" (js/legalspeed.js).
+const zoneTracker = new ZoneTracker();
+const signedTracker = new SignedTracker(); // biển tốc độ tối đa thật vừa đi qua: không có ước tính
+const ZONE_SIGN_NEAR = 500; // chỉ dựng danh sách biển khu đông dân cư khi có nút như vậy trong chừng này (m)
 // Câu biển camera (có lời rào) sắp chen trước câu "Còn … mét, rẽ …": giữ lại tới sau câu rẽ (tracker.js).
 const cameraSayGate = new CameraSayGate();
 
@@ -411,6 +428,8 @@ const reportPoints = () =>
       type: r.type,
       coord: r.coord,
       direction: Number.isInteger(r.direction) ? r.direction : null,
+      // Trị số của "Tốc độ tối đa thay đổi", "Camera bắn tốc độ": biển thật cho "Giới hạn theo luật" (pointLimit).
+      ...(Number.isFinite(r.value) ? { value: r.value } : {}),
       ...(info ? { info } : {}),
     };
   });
@@ -694,19 +713,91 @@ function renderSpeed(fix, sp, source = 'gps') {
   const box = $('speedBox');
   box.classList.toggle('near', sp.level === 'near');
   box.classList.toggle('over', sp.level === 'over');
+  // Giới hạn theo luật (ước tính): chỉ khi không có giới hạn thật (sp.est chỉ có khi sp.limit là null). Quá mức ước tính
+  // chỉ đổi viền đồng hồ (nét đứt cam), không đỏ, không đọc, không kêu bíp.
+  const est = sp.limit == null ? sp.est || null : null;
+  box.classList.toggle('est-near', Boolean(est) && sp.estLevel === 'near');
+  box.classList.toggle('est-over', Boolean(est) && sp.estLevel === 'over');
   const sign = $('limitSign');
-  sign.hidden = sp.limit == null;
+  sign.hidden = sp.limit == null && !est;
   if (sp.limit != null) $('limitValue').textContent = String(sp.limit);
-  sign.classList.toggle('custom', sp.source === 'custom');
+  else if (est) $('limitValue').textContent = estimateValue(est);
+  sign.classList.toggle('custom', sp.limit != null && sp.source === 'custom');
+  sign.classList.toggle('estimate', Boolean(est));
+  sign.classList.toggle('motorway', Boolean(est?.mw));
+  if (est) {
+    const label = estimateText(est);
+    if (sign.getAttribute('aria-label') !== label) sign.setAttribute('aria-label', label);
+    sign.setAttribute('role', 'img');
+  } else {
+    sign.removeAttribute('aria-label');
+    sign.removeAttribute('role');
+  }
   // Giới hạn lấy từ biển do camera ghi nhận (thấp hơn bản đồ): ghi rõ "Camera" trên biển giới hạn.
-  const cam = sp.source === 'camera';
+  const cam = sp.limit != null && sp.source === 'camera';
   sign.classList.toggle('camera', cam);
   let src = $('limitSrc');
-  if (!src && cam) {
-    src = el('small', { id: 'limitSrc', class: 'limit-src' }, 'Camera');
+  if (!src && (cam || est)) {
+    src = el('small', { id: 'limitSrc', class: 'limit-src' });
     sign.append(src);
   }
-  if (src) src.hidden = !cam;
+  if (src) {
+    const caption = cam ? 'Camera' : est ? estimateCaption(est) : '';
+    if (src.textContent !== caption) src.textContent = caption;
+    src.hidden = !cam && !est;
+  }
+}
+
+/** Tuỳ chọn "Giới hạn theo luật (ước tính)" cho SpeedMonitor.update, hoặc null khi tắt. */
+function legalOpts(s) {
+  if (s.legalLimit === false) return null;
+  return {
+    on: true,
+    motoKind: s.motoKind === 'moped' ? 'moped' : 'motorcycle',
+    zone: state.zone,
+    signed: state.signed?.active === true, // vừa qua biển tốc độ tối đa thật: không có ước tính
+  };
+}
+
+/**
+ * Cập nhật khu đông dân cư (biển R.420/R.421) và biển tốc độ tối đa thật vừa đi qua (P.127 của bản đồ, điểm cộng
+ * đồng, điểm tự đánh dấu, camera có ghi giới hạn; hết ở nút giao kế tiếp hay DP.134/DP.135) cho "Giới hạn theo luật
+ * (ước tính)", sau updateSigns (cùng hành lang). Chỉ dựng danh sách biển (mapItems, mọi nhóm biển bật, nên vẫn chạy khi
+ * người dùng tắt nhóm "Biển tốc độ, khu đông dân cư") khi quanh xe có nút có thể là biển như vậy; nút giao chỉ xét khi
+ * đang có biển tốc độ tối đa còn hiệu lực hay sắp tới.
+ */
+function updateZone(fix, s, driving) {
+  if (s.legalLimit === false || !driving) {
+    resetZone();
+    return;
+  }
+  let items = [];
+  try {
+    const corr = signs.lastCorridor;
+    if (corr) {
+      const signsNear = roads.featsNear(fix.coord, ZONE_SIGN_NEAR).some((f) => maybeZoneSign(f.tags) || maybeLimitSign(f.tags));
+      const points = [
+        ...roads.pointsNear(fix.coord, ZONE_SIGN_NEAR),
+        ...warnReportPoints(),
+        ...(communityOn() ? community.near(fix.coord, ZONE_SIGN_NEAR) : []),
+      ];
+      const junctions = signedTracker.active || [...signedTracker.pending.values()].some((p) => p.code === 'P.127');
+      items = legalSignItems(corr, roads, { vehicle: s.vehicle, now: new Date(), points, signs: signsNear, junctions });
+    }
+  } catch {
+    items = null; // lỗi dữ liệu: lần này không xét, giữ dự đoán theo quãng đã đi
+  }
+  const dir = speedMon.dir;
+  state.zone = zoneTracker.update(fix, speedMon.way, items, { dir });
+  state.signed = signedTracker.update(fix, speedMon.way, items, { dir });
+}
+
+/** Bắt đầu lại trạng thái khu đông dân cư và biển tốc độ đã qua (đổi chuyến, đổi loại xe, tắt tính năng). */
+function resetZone() {
+  zoneTracker.reset();
+  signedTracker.reset();
+  state.zone = null;
+  state.signed = null;
 }
 
 // Đang lái mà chừng này (ms) không có lần định vị mới, cũng không có tốc độ mới từ xe, thì đồng hồ thôi hiện số cũ.
@@ -726,7 +817,7 @@ function markSpeedStale() {
   const carFresh = store.settings.obdUseSpeed && carReady() && snap?.speed != null && now - snap.speedTime < SPEED_STALE_MS;
   if (carFresh) return;
   $('speedValue').textContent = '–';
-  $('speedBox').classList.remove('near', 'over');
+  $('speedBox').classList.remove('near', 'over', 'est-near', 'est-over');
 }
 
 /** Âm báo và lời nhắc về tốc độ (dùng cho cả định vị GPS lẫn tốc độ từ xe khi mất GPS). */
@@ -982,6 +1073,7 @@ const RS_DISCLAIMER =
   'không có nghĩa là không có biển hay camera. Luôn tuân theo biển báo thực tế trên đường.';
 const rs = {
   rows: [], // danh sách của tuyến chính (tuyến đang chọn, hay tuyến đang dẫn đường)
+  res: null, // kết quả của tuyến chính dùng cho tóm tắt (routeView: ước tính đã tính lại với điểm là biển thật)
   filter: 'all',
   timer: null,
   lastRender: 0,
@@ -1010,23 +1102,28 @@ const scanRouteOf = (id) => (id === 'nav' ? state.route : state.routes[Number(id
 /** Các cài đặt làm thay đổi kết quả xét (loại xe, nhóm biển, nhóm điểm). */
 const scanSignature = () => {
   const s = store.settings;
-  return JSON.stringify([s.vehicle, ...SIGN_CATEGORIES.map((c) => categoryEnabled(c.key, s))]);
+  return JSON.stringify([s.vehicle, s.legalLimit !== false, s.motoKind, ...SIGN_CATEGORIES.map((c) => categoryEnabled(c.key, s))]);
 };
 
-/** Các dòng của tuyến id: biển từ bộ quét, điểm bản đồ dọc tuyến, điểm tự đánh dấu, điểm cộng đồng. */
-function rowsFor(snap, id) {
+/**
+ * Các dòng của tuyến id (biển từ bộ quét, điểm bản đồ dọc tuyến, điểm tự đánh dấu, điểm cộng đồng) và kết quả dùng
+ * cho tóm tắt (routeView: ước tính tính lại khi có điểm là biển tốc độ tối đa thật) → { rows, res }.
+ */
+function viewFor(snap, id) {
   const res = snap.results?.[id];
   const route = scanRouteOf(id);
-  if (!res || !route) return [];
+  if (!res || !route) return { rows: [], res: res || null };
   const points = [...(snap.points || []), ...warnReportPoints(), ...(communityOn() ? community.points : [])];
-  const pts = routePoints(route, points, { settings: store.settings, profile: res.profile });
-  return combineRows(res.items, pts).map((r) => (r.coord ? r : { ...r, coord: pointAtDistance(route.coords, route.cum, r.s).point }));
+  const v = routeView(res, route, points, store.settings);
+  const rows = v.rows.map((r) => (r.coord ? r : { ...r, coord: pointAtDistance(route.coords, route.cum, r.s).point }));
+  return { rows, res: v.res };
 }
 
 /** Bắt đầu xét biển trên tuyến: mode 'preview' (các thẻ tuyến) hoặc 'nav' (tuyến đang dẫn đường). */
 function startRouteScan(mode, keepBudget = false) {
   map.clearRouteSigns();
   rs.rows = [];
+  rs.res = null;
   rs.signature = scanSignature();
   const s = store.settings;
   const opts = { vehicle: s.vehicle, settings: { ...s }, departAt: Date.now(), mode, keepBudget };
@@ -1046,6 +1143,7 @@ function stopRouteScan() {
   routeScan.cancel();
   map.clearRouteSigns();
   rs.rows = [];
+  rs.res = null;
   rs.nodes.clear();
   $('btnRouteSigns').hidden = true;
   $('btnNavSigns').hidden = true;
@@ -1071,14 +1169,17 @@ function renderRouteSigns(force = false) {
     for (const node of document.querySelectorAll('#routeList .route-signs')) {
       const rid = node.dataset.route;
       if (rid === id) continue; // tuyến chính: ngay dưới đây
-      const text = cardLine(snap, rid, rowsFor(snap, rid));
+      const v = viewFor(snap, rid);
+      const text = cardLine(snap, rid, v.rows, { legal: store.settings.legalLimit !== false, res: v.res });
       if (node.textContent !== text) node.textContent = text;
     }
   }
-  rs.rows = rowsFor(snap, id);
+  const view = viewFor(snap, id);
+  rs.rows = view.rows;
+  rs.res = view.res;
   if (state.mode === 'routes') {
     const card = document.querySelector(`#routeList .route-signs[data-route="${id}"]`);
-    const text = cardLine(snap, id, rs.rows);
+    const text = cardLine(snap, id, rs.rows, { legal: store.settings.legalLimit !== false, res: view.res });
     if (card && card.textContent !== text) card.textContent = text;
     const btn = $('btnRouteSigns');
     btn.hidden = !snap.results?.[id];
@@ -1129,7 +1230,8 @@ function routeSignNotes(snap, res, rows) {
     notes.push({ text: 'Đang kiểm tra biển báo trên tuyến…', strong: true });
   } else {
     const st = scanState(snap, res);
-    const sum = summarize(rows, res.profile, res);
+    const legal = store.settings.legalLimit !== false;
+    const sum = summarize(rows, res.profile, { ...res, legal });
     if (st.scanning || res.missing > 0) notes.push({ text: `Đã kiểm tra ${kmText(res.evaluated)}/${kmText(res.total)} tuyến.`, strong: true });
     if (snap.status === 'paused') notes.push({ text: 'Máy chủ bản đồ đang bận, sẽ kiểm tra tiếp sau.', strong: true });
     else if (snap.status === 'offline') notes.push({ text: 'Đang mất mạng: chỉ dùng dữ liệu đã lưu trên máy.', strong: true });
@@ -1152,12 +1254,25 @@ function routeSignNotes(snap, res, rows) {
       notes.push({ text: `Hôm nay đã tải ${day.n} ô dữ liệu dọc tuyến (${size}).` });
     }
     if (res.evaluated > 0) {
+      const estOnly = legal && sum.estCoverage > 0;
       notes.push({
         text:
           sum.limitCoverage > 0
             ? `${Math.round(100 * sum.limitCoverage)}% quãng đường đã kiểm tra có dữ liệu giới hạn tốc độ.`
-            : 'Chưa có dữ liệu giới hạn tốc độ trên tuyến này. Hãy dùng Tốc độ tối đa tự đặt trong Cài đặt.',
+            : estOnly
+              ? 'Chưa có biển giới hạn tốc độ trên tuyến này trong dữ liệu bản đồ. Giới hạn hiện ra là theo luật (ước tính); luôn theo biển thực tế.'
+              : 'Chưa có dữ liệu giới hạn tốc độ trên tuyến này. Hãy dùng Tốc độ tối đa tự đặt trong Cài đặt.',
       });
+      // Chỉ phần không biết trong hay ngoài khu đông dân cư mới là "lấy mức trong khu đông dân cư"; cao tốc và đoạn đã
+      // biết khu (thẻ VN:urban/VN:rural, biển R.420/R.421) có câu riêng hoặc không cần câu này.
+      if (estOnly && sum.estUnknownCoverage > 0) {
+        notes.push({
+          text: `${Math.max(1, Math.round(100 * sum.estUnknownCoverage))}% quãng đường đã kiểm tra chỉ có giới hạn theo luật (ước tính) và không rõ trong hay ngoài khu đông dân cư: ứng dụng lấy mức trong khu đông dân cư (thấp hơn).`,
+        });
+      }
+      if (legal && sum.estMotorway) {
+        notes.push({ text: `Đoạn cao tốc không có giới hạn trong dữ liệu: tốc độ theo biển của tuyến, tối đa ${MOTORWAY_MAX} km/h.` });
+      }
     }
     if (rows.some((r) => r.derived)) {
       notes.push({ text: 'Nhiều mục suy ra từ bản đồ (đèn tín hiệu, vòng xuyến, đường một chiều…), không phải biển thật được nhập vào bản đồ.' });
@@ -1172,12 +1287,20 @@ function routeSignNotes(snap, res, rows) {
 /** Một dòng của bảng. nav: { at } khi đang dẫn đường. */
 function routeSignRow(r, nav, moving) {
   const art = el('span', { class: 'rs-art' });
-  if (r.art) art.innerHTML = cachedSign(r.art, r.value);
+  if (r.estimate) {
+    // Giới hạn theo luật (ước tính): đĩa xám viền nét đứt, chữ thuần (không phải hình biển P.127).
+    art.append(el('span', { class: r.motorway ? 'rs-est motorway' : 'rs-est', 'aria-hidden': 'true' }, r.motorway ? `≤${MOTORWAY_MAX}` : String(r.value ?? '')));
+  } else if (r.art) art.innerHTML = cachedSign(r.art, r.value);
   else {
     const icon = r.icon || 'hazard';
     art.append(el('span', { class: 'rs-glyph', style: `background:${GLYPH_COLORS[icon] || GLYPH_COLORS.hazard}`, html: glyphIcon(icon, 26) }));
   }
-  const meta = [codeLine(r), sourceText(r), r.note && r.group === 'camera' ? r.note : null, r.stale ? 'dữ liệu cũ' : null]
+  const meta = [
+    r.estimate ? 'Theo Thông tư 38/2024/TT-BGTVT, bản đồ không có biển ở đây' : codeLine(r),
+    r.estimate ? null : sourceText(r),
+    r.note && r.group === 'camera' ? r.note : null,
+    r.stale ? 'dữ liệu cũ' : null,
+  ]
     .filter(Boolean)
     .join(' · ');
   const text = el('span', { class: 'rs-text' }, el('span', { class: 'rs-title' }, r.title), meta ? el('span', { class: 'rs-meta' }, meta) : null);
@@ -1202,7 +1325,7 @@ function routeSignRow(r, nav, moving) {
 function renderRouteSignsPanel(scroll = false) {
   const snap = routeScan.snapshot();
   const id = snap.primaryId;
-  const res = snap.results?.[id];
+  const res = rs.res && snap.results?.[id] ? rs.res : snap.results?.[id];
   const rows = rs.rows;
   $('routeSignsTitle').textContent = rows.length ? `Biển báo trên tuyến (${rows.length})` : 'Biển báo trên tuyến';
   $('rsNotes').replaceChildren(...routeSignNotes(snap, res, rows).map((n) => el('p', { class: n.strong ? 'rs-strong' : '' }, n.text)));
@@ -1410,6 +1533,7 @@ function startNav(simulate) {
   $('btnSimSpeed').textContent = '×1';
   if (simulate) {
     speedMon = new SpeedMonitor();
+    resetZone();
     camctl.resetLimit();
     locator.startSimulation(route, 1);
   } else if (state.fix) onFix(state.fix);
@@ -1439,6 +1563,7 @@ function endNav(arrived = false) {
     map.hidePuck();
     $('speedo').hidden = true;
     speedMon = new SpeedMonitor();
+    resetZone();
     camctl.resetLimit();
     locator.resumeReal();
   }
@@ -1497,6 +1622,7 @@ function startTrip() {
   car.watch.reset();
   state.limitSaid.clear();
   cameraSayGate.reset();
+  resetZone();
   camctl.newTrip(); // bộ học, bộ chọn mức tải và giới hạn tốc độ camera bắt đầu lại
 }
 
@@ -1524,6 +1650,7 @@ function updateTrip(fix) {
 function finishTrip() {
   const t = state.trip;
   state.trip = null;
+  resetZone();
   if (!t || !t.last || t.distance < 100) return null;
   const summary = {
     time: Date.now(),
@@ -1615,6 +1742,7 @@ function onFix(fix) {
   // Sau updateSigns (cùng hành lang của lần định vị này): bộ học biển, giới hạn tốc độ từ biển camera, bật/tắt camera.
   // Lần định vị "Chạy thử" không được học và không dùng biển camera.
   camctl.onFix(fix, { match, carSpeed: kmh });
+  updateZone(fix, s, driving);
   const sp = speedMon.update(speedFix, match, {
     vehicle: s.vehicle,
     tolerance: s.overTolerance,
@@ -1622,6 +1750,7 @@ function onFix(fix) {
     hasData: roads.hasData(fix.coord),
     camera: camctl.speedLimit, // chỉ hạ, không bao giờ nâng giới hạn
     camSpeed: s.camSpeed,
+    legal: legalOpts(s), // ước tính theo luật: chỉ hiện, không đọc, không kêu bíp
   });
   renderSpeed(speedFix, sp, kmh == null ? 'gps' : 'obd');
 
@@ -1739,6 +1868,8 @@ function setVehicleButtons() {
   for (const [id, on] of [['vehCar', !moto], ['vehMoto', moto], ['setCar', !moto], ['setMoto', moto]]) {
     $(id).setAttribute('aria-pressed', String(on));
   }
+  // "Loại xe máy" chỉ có nghĩa khi đi xe máy (chỉ dùng cho giới hạn theo luật).
+  $('optMotoKindRow').hidden = !moto;
 }
 
 function renderRoutes() {
@@ -2191,6 +2322,7 @@ function onCarData(client, snap) {
     hasData: true,
     camera: camctl.speedLimit,
     camSpeed: s.camSpeed,
+    legal: legalOpts(s), // dùng lại khu đông dân cư đã biết (state.zone), không cập nhật khi mất GPS
   });
   renderSpeed(f, sp, 'obd');
   speakSpeed(sp);
@@ -2340,6 +2472,10 @@ function carFeed() {
     speedSource: fresh ? sf.source : null,
     limit: fix ? (sf?.sp?.limit ?? null) : null,
     overSpeed: fresh && sf.sp?.level === 'over',
+    // Giới hạn theo luật (ước tính): trường riêng, màn hình xe vẽ khác hẳn biển thật; không bao giờ làm overSpeed.
+    estLimit: fix && sf?.sp?.est && sf.sp.limit == null ? (sf.sp.est.mw ? sf.sp.est.max : sf.sp.est.n) : null,
+    estMotorway: Boolean(fix && sf?.sp?.est?.mw),
+    estOver: fresh && sf.sp?.estLevel === 'over',
     position: shown ? positionFrom(shown, fix.accuracy, state.lastFixAt) : null,
     alerts: isDriving() && state.alertFeed ? alertsFrom(state.alertFeed.point, state.alertFeed.signs) : [],
     maneuver: nav ? maneuverFrom(nav, state.progress) : null,
@@ -2399,6 +2535,9 @@ function renderSettings() {
   $('optSpeakLimit').checked = s.speakLimit;
   $('optTolerance').value = String(s.overTolerance);
   $('optCustomMax').value = String(s.customMax);
+  if (!MOTO_KINDS.includes(s.motoKind)) store.set('motoKind', 'motorcycle');
+  $('optLegalLimit').checked = s.legalLimit !== false;
+  $('optMotoKind').value = store.settings.motoKind;
   $('optCamera').checked = s.alertCamera;
   $('optToll').checked = s.alertToll;
   $('optReport').checked = s.alertReport;
@@ -2473,6 +2612,11 @@ function bindSettings() {
   });
   $('optTolerance').addEventListener('change', (e) => store.set('overTolerance', Number(e.target.value)));
   $('optCustomMax').addEventListener('change', (e) => store.set('customMax', Number(e.target.value)));
+  $('optLegalLimit').addEventListener('change', (e) => {
+    store.set('legalLimit', e.target.checked);
+    resetZone();
+  });
+  $('optMotoKind').addEventListener('change', (e) => store.set('motoKind', MOTO_KINDS.includes(e.target.value) ? e.target.value : 'motorcycle'));
   $('optTheme').addEventListener('change', (e) => {
     store.set('theme', e.target.value);
     applyTheme();
@@ -2494,6 +2638,7 @@ function bindSettings() {
     store.set('vehicle', v);
     setVehicleButtons();
     speedMon = new SpeedMonitor();
+    resetZone();
     camctl.resetLimit();
     if (replan && state.mode === 'routes') planRoute();
   };

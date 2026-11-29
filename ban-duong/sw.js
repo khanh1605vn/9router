@@ -2,7 +2,7 @@
 // Đổi VERSION mỗi lần phát hành để máy người dùng nhận bản mới, và đổi luôn SHELL_VERSION trong js/appupdate.js cho
 // giống (tests/appupdate.test.mjs kiểm tra hai chỗ khớp nhau).
 
-const VERSION = 'v15';
+const VERSION = 'v16';
 // Mọi trang GitHub Pages của một tài khoản chung một nguồn gốc (khanh1605vn.github.io), nên chung cả bộ nhớ đệm. Tên
 // bộ nhớ đệm vỏ ứng dụng gắn với phạm vi (thư mục) của service worker, để một bản Bạn Đường khác trên cùng tài khoản
 // (bản thử, bản sao) không xoá hay ghi đè vỏ ứng dụng của /9router/ khi đổi bản.
@@ -54,6 +54,7 @@ const SHELL_FILES = [
   'js/signs.js',
   'js/signart.js',
   'js/signengine.js',
+  'js/legalspeed.js',
   'js/routescan.js',
   'js/routescanctl.js',
   'js/routescan-worker.js',

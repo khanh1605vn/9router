@@ -212,10 +212,16 @@
           <option value="0">0 km/h</option><option value="3">3 km/h</option><option value="5">5 km/h</option><option value="10">10 km/h</option>
         </select>
       </label>
-      <label class="opt"><span>Tốc độ tối đa tự đặt<small>Dùng khi đoạn đường chưa có dữ liệu giới hạn.</small></span>
+      <label class="opt"><span>Tốc độ tối đa tự đặt<small>Dùng khi đoạn đường chưa có dữ liệu giới hạn, thay cho giới hạn theo luật (ước tính).</small></span>
         <select id="optCustomMax">
           <option value="0">Tắt</option><option value="40">40 km/h</option><option value="50">50 km/h</option><option value="60">60 km/h</option>
           <option value="70">70 km/h</option><option value="80">80 km/h</option><option value="90">90 km/h</option><option value="100">100 km/h</option><option value="120">120 km/h</option>
+        </select>
+      </label>
+      <label class="opt"><span>Giới hạn theo luật (ước tính)<small>Khi bản đồ không có giới hạn tốc độ cho đoạn đường, hiện mức tối đa theo Thông tư 38/2024/TT-BGTVT (hiệu lực từ 01/01/2025), trên biển xám viền nét đứt ghi “ước tính”. Ứng dụng không biết đoạn nào ở ngoài khu đông dân cư, nên lấy mức trong khu đông dân cư; ra ngoài thị trấn, mức thật thường cao hơn. Vừa qua một biển tốc độ tối đa có trong dữ liệu thì không hiện ước tính tới nút giao kế tiếp. Không đọc thành tiếng, không kêu bíp: chạy quá mức này chỉ làm viền đồng hồ đổi màu.</small></span><input id="optLegalLimit" type="checkbox" class="switch"></label>
+      <label class="opt" id="optMotoKindRow" hidden><span>Loại xe máy<small>Chỉ dùng cho giới hạn theo luật (ước tính). Xe gắn máy được chạy tối đa 40 km/h ở mọi nơi.</small></span>
+        <select id="optMotoKind">
+          <option value="motorcycle">Xe mô tô (trên 50 cm3 hoặc xe điện trên 4 kW)</option><option value="moped">Xe gắn máy (đến 50 cm3 hoặc xe điện đến 4 kW)</option>
         </select>
       </label>
 

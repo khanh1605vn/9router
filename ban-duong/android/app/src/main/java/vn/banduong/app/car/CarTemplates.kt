@@ -116,8 +116,21 @@ object CarTemplates {
      */
     fun drivingInfo(c: Context, s: CarState, gpsOnly: Boolean = false, showManeuver: Boolean = true): MessageInfo {
         val speed = s.speedKmh?.let { c.getString(R.string.car_speed, it.roundToInt()) } ?: c.getString(R.string.car_speed_unknown)
-        val limit = s.limitKmh?.let { c.getString(R.string.car_limit, it) } ?: c.getString(R.string.car_limit_unknown)
-        val title = c.getString(if (s.overSpeed) R.string.car_over_speed_line else R.string.car_speed_line, speed, limit)
+        // Giới hạn thật trước; không có thì giới hạn theo luật (ước tính), ghi rõ là ước tính (không bao giờ như biển).
+        val est = s.estLimitKmh?.takeIf { s.limitKmh == null }
+        val limit = when {
+            s.limitKmh != null -> c.getString(R.string.car_limit, s.limitKmh)
+            est != null && s.estMotorway -> c.getString(R.string.car_limit_motorway, est)
+            est != null -> c.getString(R.string.car_limit_estimate, est)
+            else -> c.getString(R.string.car_limit_unknown)
+        }
+        val estOver = !s.overSpeed && est != null && s.estOver
+        val titleRes = when {
+            s.overSpeed -> R.string.car_over_speed_line
+            estOver -> R.string.car_est_over_line
+            else -> R.string.car_speed_line
+        }
+        val title = c.getString(titleRes, speed, limit)
         val dist = { m: Int -> CarFormat.distanceText(m) { id, args -> c.getString(id, *args) } }
         val alert = s.alerts.firstOrNull()
         val m = s.maneuver?.takeIf { showManeuver }
@@ -129,6 +142,7 @@ object CarTemplates {
         }
         val image = when {
             s.overSpeed -> icon(c, R.drawable.ic_speed, CarColor.RED)
+            estOver -> icon(c, R.drawable.ic_speed, CarColor.YELLOW) // quá mức ước tính: vàng, không bao giờ đỏ
             alert != null -> icon(c, CarFormat.alertIconRes(alert.kind), CarColor.YELLOW)
             else -> icon(c, R.drawable.ic_speed)
         }

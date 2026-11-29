@@ -628,6 +628,27 @@ body::before {
 .learned-cap { display: inline-block; align-self: flex-start; padding: 2px 10px; border-radius: 10px; border: 1.5px dashed var(--ink-2); color: var(--ink); font-weight: 600; }
 .limit.camera { grid-auto-flow: row; align-content: center; gap: 0; }
 .limit-src { font: 600 9px/1 var(--ui); letter-spacing: 0.01em; }
+/* Giới hạn theo luật (ước tính): biển xám, viền nét đứt, có chữ "ước tính"; không bao giờ đỏ như biển thật (P.127),
+   khác biển tự đặt (trắng, nét đứt cam) và biển camera (viền đỏ, chữ "Camera"). Quá mức ước tính: viền đồng hồ nét đứt
+   cam, không bao giờ nền đỏ. */
+.limit.estimate {
+  grid-auto-flow: row;
+  align-content: center;
+  gap: 1px;
+  background: #e2e6ea;
+  border: 5px dashed #4b5c6c;
+  color: #10202f;
+}
+.limit.estimate .limit-src { font-size: 8.5px; font-weight: 700; color: #33414e; }
+.limit.estimate.motorway #limitValue { font-size: 17px; }
+.speed.est-near, .speed.est-over { outline: 3px dashed var(--amber); outline-offset: 2px; }
+.speed.est-over { outline-width: 5px; border-color: var(--amber); }
+.rs-art .rs-est {
+  width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%;
+  background: #e2e6ea; border: 3px dashed #4b5c6c; color: #10202f;
+  font: 700 16px/1 var(--num); font-variant-numeric: tabular-nums;
+}
+.rs-art .rs-est.motorway { font-size: 12px; }
 
 /* Mục trong Cài đặt */
 .cam-count { color: var(--ink); font-weight: 600; font-size: 14px; }
@@ -776,6 +797,9 @@ html.car-ui .cam-badge { width: 22px; height: 22px; }
 @media (min-height: 461px) {
   html.car-ui .limit { width: 78px; height: 78px; border-width: 8px; font-size: 32px; }
   html.car-ui .limit-src { font-size: 12px; }
+  html.car-ui .limit.estimate { border-width: 6px; }
+  html.car-ui .limit.estimate .limit-src { font-size: 11px; }
+  html.car-ui .limit.estimate.motorway #limitValue { font-size: 22px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -24,6 +24,9 @@
     <string name="car_limit_unknown">chưa có giới hạn</string>
     <string name="car_speed_line">%1$s · %2$s</string>
     <string name="car_over_speed_line">Quá tốc độ: %1$s · %2$s</string>
+    <string name="car_limit_estimate">theo luật (ước tính) %1$d km/h</string>
+    <string name="car_limit_motorway">cao tốc: theo biển, tối đa %1$d km/h</string>
+    <string name="car_est_over_line">Vượt mức ước tính: %1$s · %2$s</string>
     <string name="car_alert_line">%1$s · còn %2$s</string>
     <string name="car_maneuver_line">%1$s · còn %2$s</string>
     <string name="car_no_alert">Không có cảnh báo phía trước</string>
@@ -42,6 +45,8 @@
     <string name="car_map_stale">Dữ liệu đã cũ</string>
     <string name="car_map_gps_only">Chỉ có GPS, chưa có cảnh báo</string>
     <string name="car_map_position_stale">Mất GPS, vị trí trên bản đồ đã cũ</string>
+    <string name="car_map_estimate">ước tính</string>
+    <string name="car_map_motorway">cao tốc</string>
     <string name="car_map_speed_unknown" translatable="false">–</string>
 
     <!-- Hộp chọn bộ OBD (WebView không có Web Bluetooth / Web Serial nên máy tự làm). -->

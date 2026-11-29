@@ -32,6 +32,8 @@ export const DEFAULT_SETTINGS = {
   speakLimit: true, // đọc giới hạn tốc độ khi đổi
   overTolerance: 3, // km/h cho phép vượt trước khi báo động
   customMax: 0, // km/h, 0 = tắt; dùng khi đường chưa có dữ liệu giới hạn
+  legalLimit: true, // Giới hạn theo luật (ước tính) khi bản đồ không có giới hạn (js/legalspeed.js); chỉ hiện, không đọc
+  motoKind: 'motorcycle', // 'motorcycle' (xe mô tô) | 'moped' (xe gắn máy): chỉ cho giới hạn theo luật (ước tính)
   alertCamera: true,
   alertToll: true,
   alertRail: true, // đường ngang đường sắt (nay do bộ máy biển báo đọc)

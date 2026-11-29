@@ -26,6 +26,12 @@ object MapStyle {
         val alertText: Int,
         val overSpeed: Int,
         val overSpeedText: Int,
+        /** Giới hạn theo luật (ước tính): đĩa xám, viền xám nét đứt, chữ tối; không bao giờ đỏ như biển thật. */
+        val estimateFill: Int,
+        val estimateRing: Int,
+        val estimateText: Int,
+        /** Viền vàng nét đứt của ô tốc độ khi quá mức ước tính (nền ô vẫn là [panel], không phải [overSpeed]). */
+        val estimateOver: Int,
     )
 
     val LIGHT = Palette(
@@ -46,6 +52,10 @@ object MapStyle {
         alertText = 0xFF3A2E00.toInt(),
         overSpeed = 0xFFD32F2F.toInt(),
         overSpeedText = 0xFFFFFFFF.toInt(),
+        estimateFill = 0xFFE2E6EA.toInt(),
+        estimateRing = 0xFF4B5C6C.toInt(),
+        estimateText = 0xFF10202F.toInt(),
+        estimateOver = 0xFFE08A00.toInt(),
     )
 
     val DARK = Palette(
@@ -66,6 +76,10 @@ object MapStyle {
         alertText = 0xFFFFE9A6.toInt(),
         overSpeed = 0xFFE53935.toInt(),
         overSpeedText = 0xFFFFFFFF.toInt(),
+        estimateFill = 0xFFC9CED4.toInt(),
+        estimateRing = 0xFF5B6773.toInt(),
+        estimateText = 0xFF10202F.toInt(),
+        estimateOver = 0xFFFFB300.toInt(),
     )
 
     fun palette(dark: Boolean): Palette = if (dark) DARK else LIGHT

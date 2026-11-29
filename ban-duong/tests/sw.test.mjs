@@ -11,7 +11,7 @@ const SW_SOURCE = readFileSync(join(ROOT, 'sw.js'), 'utf8');
 const ORIGIN = 'https://app.test';
 const SCOPE = `${ORIGIN}/ban-duong/`;
 // Tên bộ nhớ đệm vỏ ứng dụng gắn VERSION và phạm vi của service worker.
-const SHELL_NAME = 'banduong-shell-v15@/ban-duong/';
+const SHELL_NAME = 'banduong-shell-v16@/ban-duong/';
 
 // Tệp giai đoạn 2 (đang được viết song song). Khi chưa có, kiểm tra "có trên đĩa" chỉ là todo, không làm đỏ bộ thử.
 const PHASE2_FILES = ['js/camctl.js', 'js/camui.js', 'js/evalcrops.js'];
@@ -173,7 +173,7 @@ function loadSw({ fetchImpl, now } = {}) {
 
 test('VERSION đã tăng và tên bộ nhớ đệm ML cố định, không gắn VERSION', () => {
   const { sw } = loadSw();
-  assert.equal(sw.VERSION, 'v15');
+  assert.equal(sw.VERSION, 'v16');
   assert.equal(sw.SHELL, SHELL_NAME);
   assert.equal(sw.ML, 'banduong-ml-1');
   assert.ok(!sw.ML.startsWith('banduong-shell-'));

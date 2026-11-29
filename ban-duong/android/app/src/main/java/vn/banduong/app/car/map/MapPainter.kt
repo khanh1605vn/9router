@@ -1,6 +1,7 @@
 package vn.banduong.app.car.map
 
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -25,6 +26,9 @@ class MapPainter(private val texts: Texts) {
         val speedUnknown: String,
         val gpsOnly: String = stale,
         val positionStale: String = stale,
+        /** Chữ nhỏ dưới giới hạn theo luật (ước tính) và dưới trần trên cao tốc (strings.xml: car_map_estimate…). */
+        val estimate: String = "ước tính",
+        val motorway: String = "cao tốc",
         val alertLine: (text: String, distanceM: Int) -> String,
     )
 
@@ -62,6 +66,7 @@ class MapPainter(private val texts: Texts) {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
+    private val dashed = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val arrow = Path()
     private val rect = RectF()
 
@@ -217,9 +222,17 @@ class MapPainter(private val texts: Texts) {
         val left = area.left + margin
         val bottom = area.bottom - margin
         val over = s.overSpeed && !stale
+        val estOver = !over && s.estOver && s.estLimitKmh != null && !stale
         rect.set(left, bottom - boxH, left + boxW, bottom)
         fill.color = if (over) p.overSpeed else p.panel
         canvas.drawRoundRect(rect, 12f * dp, 12f * dp, fill)
+        if (estOver) {
+            // Quá mức ước tính: chỉ viền vàng nét đứt, nền giữ nguyên (không đỏ như khi quá giới hạn thật).
+            dashed.color = p.estimateOver
+            dashed.strokeWidth = 4f * dp
+            dashed.pathEffect = DashPathEffect(floatArrayOf(8f * dp, 5f * dp), 0f)
+            canvas.drawRoundRect(rect, 12f * dp, 12f * dp, dashed)
+        }
         text.color = if (over) p.overSpeedText else p.panelText
         val speed = s.speedKmh?.takeIf { !stale }?.roundToInt()?.toString() ?: texts.speedUnknown
         text.textSize = 30f * dp
@@ -228,10 +241,15 @@ class MapPainter(private val texts: Texts) {
         canvas.drawText(texts.kmh, rect.centerX(), rect.top + 55f * dp, text)
 
         if (stale) return
-        val limit = s.limitKmh ?: return
         val r = 30f * dp
         val cx = rect.right + margin + r
         val cy = rect.centerY()
+        val limit = s.limitKmh
+        if (limit == null) {
+            val est = s.estLimitKmh ?: return
+            drawEstimate(canvas, est, s.estMotorway, cx, cy, r, p, dp)
+            return
+        }
         fill.color = 0xFFFFFFFF.toInt()
         canvas.drawCircle(cx, cy, r, fill)
         stroke.color = 0xFFD32F2F.toInt()
@@ -240,6 +258,25 @@ class MapPainter(private val texts: Texts) {
         text.color = 0xFF111111.toInt()
         text.textSize = (if (limit >= 100) 20f else 24f) * dp
         canvas.drawText(limit.toString(), cx, cy - (text.ascent() + text.descent()) / 2f, text)
+    }
+
+    /**
+     * Giới hạn theo luật (ước tính): đĩa xám viền nét đứt, số (hoặc "≤120" trên cao tốc) và chữ nhỏ "ước tính" /
+     * "cao tốc". Không có màu đỏ của biển thật.
+     */
+    private fun drawEstimate(canvas: Canvas, est: Int, motorway: Boolean, cx: Float, cy: Float, r: Float, p: MapStyle.Palette, dp: Float) {
+        fill.color = p.estimateFill
+        canvas.drawCircle(cx, cy, r, fill)
+        dashed.color = p.estimateRing
+        dashed.strokeWidth = 4f * dp
+        dashed.pathEffect = DashPathEffect(floatArrayOf(6f * dp, 4f * dp), 0f)
+        canvas.drawCircle(cx, cy, r - 2f * dp, dashed)
+        text.color = p.estimateText
+        val value = if (motorway) "≤$est" else est.toString()
+        text.textSize = (if (motorway) 15f else if (est >= 100) 18f else 21f) * dp
+        canvas.drawText(value, cx, cy + 2f * dp, text)
+        text.textSize = 9f * dp
+        canvas.drawText(if (motorway) texts.motorway else texts.estimate, cx, cy + 15f * dp, text)
     }
 
     /** Thẻ chữ một dòng ở giữa, cắt bớt kèm dấu "…" nếu quá rộng. */

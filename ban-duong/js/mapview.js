@@ -711,7 +711,8 @@ export class MapView {
    */
   async setRouteSigns(rows) {
     const gen = ++this.routeSignsGen;
-    const list = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r.coord));
+    // Dòng "Giới hạn theo luật (ước tính)" không phải biển đặt ở một chỗ: chỉ có trong danh sách, không vẽ lên bản đồ.
+    const list = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r.coord) && !r.estimate);
     for (const r of list) {
       if (!r.art) continue;
       const id = routeSignImageId(r);

@@ -2,8 +2,9 @@
 // cảnh báo vượt tốc độ và giới hạn tốc độ lấy từ biển do camera trên xe ghi nhận. Thuần logic, không đụng tới DOM.
 
 import { angleDiff, bearing, distance, nearestOnLine } from './geo.js';
+import { estimateCap, estimateFor, limitCode, zoneCode } from './legalspeed.js';
 import { SPEED_MAX, SPEED_MIN, travelFor } from './learnedsigns.js';
-import { joinSays, locate, mapItems, roadLimit } from './signengine.js';
+import { headingAt, joinSays, limitJunctions, locate, mapItems, roadLimit } from './signengine.js';
 import { parseDirection } from './signs.js';
 import { APPLY_ANGLE, ARM_CHORD } from './signlearn.js';
 import { REPORT_TYPES } from './store.js';
@@ -736,6 +737,57 @@ function cameraValue(camera) {
   return limitValue(typeof camera === 'number' ? camera : camera.n);
 }
 
+/**
+ * Trị số km/h nếu điểm cảnh báo là một biển tốc độ tối đa thật cho "Giới hạn theo luật (ước tính)": camera tốc độ có
+ * ghi giới hạn (bản đồ, cộng đồng), điểm cộng đồng "Tốc độ tối đa", điểm tự đánh dấu "Tốc độ tối đa thay đổi" hay
+ * "Camera bắn tốc độ" có ghi trị số; null khi không phải. Có trị số này thì không có ước tính sau điểm đó
+ * (SignedTracker, estimateProfile): biển luôn thắng ước tính.
+ */
+export function pointLimit(p) {
+  if (!p) return null;
+  if (p.kind === 'camera' && p.sub === 'speed') return limitValue(p.limit);
+  if (p.item?.type === 'speed-limit') return limitValue(p.item.value);
+  if (p.kind === 'report' && (p.type === 'speed' || p.type === 'camspeed')) return limitValue(p.value);
+  return null;
+}
+
+/** Điểm cách hành lang (theo phương ngang) không quá chừng này (m) mới là của đường xe đi (như AlertEngine, routePoints). */
+export const LIMIT_POINT_LATERAL = 40;
+
+/**
+ * Các điểm có biển tốc độ tối đa thật (pointLimit) nằm trên hành lang phía trước và áp dụng cho chiều đi (pointApplies
+ * theo hướng hành lang tại đó) → mục cho SignedTracker: [{ key: 'p:<id>', code: 'P.127', value, distance }].
+ */
+export function limitPointItems(corr, points) {
+  if (!corr || !Array.isArray(corr.coords) || corr.coords.length < 2) return [];
+  const len = lengthOf(corr);
+  const out = [];
+  for (const p of points || []) {
+    const n = pointLimit(p);
+    if (n == null || !Array.isArray(p.coord)) continue;
+    const loc = locate(corr, p.coord);
+    if (!loc || loc.d > LIMIT_POINT_LATERAL || loc.s < 0 || loc.s > len) continue;
+    if (!pointApplies(p, headingAt(corr, loc.s))) continue; // điểm của chiều bên kia, của đường cắt ngang
+    out.push({ key: `p:${p.id}`, code: 'P.127', value: n, distance: loc.s });
+  }
+  return out;
+}
+
+/**
+ * Mục cho ZoneTracker và SignedTracker trên hành lang lúc lái: biển R.420/R.421, P.127, DP.134/DP.135 của bản đồ
+ * (mapItems, mọi nhóm biển bật), điểm có biển tốc độ tối đa (limitPointItems) và, khi cần (junctions), nút giao làm
+ * hết P.127 (limitJunctions, mã 'J').
+ */
+export function legalSignItems(corr, roads, { vehicle = 'car', now = new Date(), points = [], signs = true, junctions = false } = {}) {
+  if (!corr || !roads) return [];
+  const items = signs ? mapItems(corr, roads, { vehicle, now }).filter((it) => zoneCode(it.code) || limitCode(it.code)) : [];
+  items.push(...limitPointItems(corr, points));
+  if (junctions) {
+    for (const j of limitJunctions(corr, roads)) items.push({ key: `j:${j.key}`, code: 'J', distance: j.s });
+  }
+  return items;
+}
+
 /** Câu nhắc quá tốc độ; giới hạn lấy từ biển do camera ghi nhận thì nói rõ như vậy. */
 export function overSpeedSay(sp) {
   const base = `Bạn đang chạy quá tốc độ. Giới hạn ${sp.limit} ki lô mét trên giờ`;
@@ -769,10 +821,16 @@ export class SpeedMonitor {
    * Giới hạn hiện ra là min(bản đồ ?? tốc độ tối đa tự đặt, camera): camera không bao giờ nâng giới hạn, kể cả giới
    * hạn tự đặt (customMax, chỉ dùng khi bản đồ không có). source là 'camera' chỉ khi trị số của camera thấp hơn hẳn
    * (hoặc cả bản đồ lẫn tự đặt đều không có).
+   * @param legal     { on, motoKind, zone, signed } cho "Giới hạn theo luật (ước tính)" (js/legalspeed.js), hoặc null
+   *                  (tắt). signed: true khi xe vừa qua một biển tốc độ tối đa thật còn hiệu lực (SignedTracker): không
+   *                  có ước tính, vì biển luôn thắng ước tính.
    * @returns { limit, source: 'road'|'camera'|'custom'|null, level: 'ok'|'near'|'over', sound: null|'voice'|'beep',
-   *            announce: number|null }
+   *            announce: number|null, est, estLevel: 'ok'|'near'|'over' }
+   * est (ước tính theo luật) chỉ có khi limit là null (bản đồ, tự đặt và camera đều không có): limit, source, level,
+   * sound, announce tính đúng như khi tắt tính năng, nên ước tính không bao giờ đọc, kêu bíp hay báo "Giới hạn tốc độ…";
+   * estLevel chỉ để đổi viền đồng hồ.
    */
-  update(fix, match, { vehicle = 'car', tolerance = 3, customMax = 0, hasData = true, camera = null, camSpeed = true, now = null } = {}) {
+  update(fix, match, { vehicle = 'car', tolerance = 3, customMax = 0, hasData = true, camera = null, camSpeed = true, now = null, legal = null } = {}) {
     const when = now instanceof Date ? now : new Date(isNum(fix.time) ? fix.time : Date.now());
     if (match) {
       this.missCount = 0;
@@ -852,6 +910,14 @@ export class SpeedMonitor {
       if (level === 'ok') this.cleared = true;
     }
 
-    return { limit, source, level, sound, announce };
+    let est = null;
+    let estLevel = 'ok';
+    if (limit == null && legal && legal.on === true && legal.signed !== true && this.way) {
+      est = estimateFor(this.way, vehicle, { motoKind: legal.motoKind, zone: legal.zone });
+      const cap = estimateCap(est);
+      if (cap != null && kmh > cap + 0.5) estLevel = kmh > cap + tolerance ? 'over' : 'near';
+    }
+
+    return { limit, source, level, sound, announce, est, estLevel };
   }
 }
