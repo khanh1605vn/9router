@@ -133,6 +133,16 @@ export const learnedImageId = (item) => `bd-l:${JSON.stringify([item.art, item.v
 
 /** Vẽ ảnh biển đã học: nền tròn trắng, hình biển, viền liền (đã xác nhận) hoặc nét đứt (chưa xác nhận). */
 function learnedImage(item) {
+  return signImage(item, { ring: item.quiet ? '#10202f' : '#0a57a4', dashed: Boolean(item.quiet) });
+}
+
+// Lớp "Biển báo trên tuyến": viền theo nguồn (bản đồ xanh dương, cộng đồng xanh lá, tự đánh dấu cam).
+export const ROUTE_SIGN_RING = { osm: '#0a57a4', community: '#1e8a3c', report: '#e06a00' };
+/** Tên ảnh trên bản đồ cho một dòng biển trên tuyến (cùng hình, trị số, nguồn thì dùng chung một ảnh). */
+export const routeSignImageId = (row) => `bd-rs:${JSON.stringify([row.art, row.value ?? null, row.source || 'osm'])}`;
+
+/** Ảnh biển tròn: nền trắng, hình biển, viền màu ring (nét đứt khi dashed). */
+function signImage(item, { ring = '#0a57a4', dashed = false } = {}) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -150,8 +160,8 @@ function learnedImage(item) {
       ctx.fill();
       ctx.shadowColor = 'transparent';
       ctx.lineWidth = 4;
-      ctx.strokeStyle = item.quiet ? '#10202f' : '#0a57a4';
-      if (item.quiet) ctx.setLineDash([10, 7]);
+      ctx.strokeStyle = ring;
+      if (dashed) ctx.setLineDash([10, 7]);
       ctx.stroke();
       ctx.setLineDash([]);
       const s = px * 0.62;
@@ -179,7 +189,8 @@ function zoomForSpeed(speed, nearTurn) {
 
 export class MapView {
   /**
-   * @param handlers { onFollowChange(mode), onLongPress(coord), onPointClick(props), onAltClick(index) }
+   * @param handlers { onFollowChange(mode), onLongPress(coord), onPointClick(props), onAltClick(index),
+   *                   onRouteSignClick(key) }
    */
   constructor(container, handlers = {}) {
     this.container = container;
@@ -196,7 +207,10 @@ export class MapView {
     this.nearTurn = false;
     this.pointers = new Set();
     this.wheeling = false;
-    this.data = { route: EMPTY, alts: EMPTY, points: EMPTY, accuracy: EMPTY, learned: EMPTY };
+    this.data = { route: EMPTY, alts: EMPTY, points: EMPTY, accuracy: EMPTY, learned: EMPTY, routesigns: EMPTY, rshl: EMPTY };
+    this.routeSignsGen = 0;
+    this.routeSignsOn = true;
+    this.rshlTimer = null;
     this.learnedImages = new Map(); // tên ảnh → ImageData của biển đã học (nạp lại khi đổi kiểu bản đồ)
     this.learnedGen = 0;
     this.progress = 0;
@@ -307,6 +321,12 @@ export class MapView {
       const f = e.features?.[0];
       if (f) this.handlers.onPointClick?.(f.properties);
     });
+    for (const id of ['bd-routesigns', 'bd-routesigns-major']) {
+      map.on('click', id, (e) => {
+        const f = e.features?.[0];
+        if (f) this.handlers.onRouteSignClick?.(f.properties.key);
+      });
+    }
     map.on('click', 'bd-alts', (e) => {
       const f = e.features?.[0];
       if (f) this.handlers.onAltClick?.(Number(f.properties.index));
@@ -448,6 +468,27 @@ export class MapView {
       },
       firstSymbol
     );
+
+    // Biển báo trên tuyến: dưới lớp điểm cảnh báo. Camera và giới hạn tốc độ hiện từ mức thu phóng 11, các biển khác
+    // từ 13 cho bản đồ khỏi rối. Ảnh hình biển nằm chung trong learnedImages, được nạp lại ngay dưới đây.
+    map.addSource('bd-routesigns', { type: 'geojson', data: this.data.routesigns });
+    const rsLayout = {
+      'icon-image': ['get', 'img'],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 11, 0.45, 16, 0.85],
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'symbol-sort-key': ['get', 'rank'],
+      visibility: this.routeSignsOn ? 'visible' : 'none',
+    };
+    map.addLayer({ id: 'bd-routesigns', type: 'symbol', source: 'bd-routesigns', minzoom: 13, filter: ['!', ['get', 'major']], layout: rsLayout });
+    map.addLayer({ id: 'bd-routesigns-major', type: 'symbol', source: 'bd-routesigns', minzoom: 11, filter: ['get', 'major'], layout: rsLayout });
+    map.addSource('bd-rshl', { type: 'geojson', data: this.data.rshl });
+    map.addLayer({
+      id: 'bd-rshl',
+      type: 'circle',
+      source: 'bd-rshl',
+      paint: { 'circle-radius': 26, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-width': 4, 'circle-stroke-color': '#f2b600' },
+    });
 
     map.addSource('bd-points', { type: 'geojson', data: this.data.points });
     map.addLayer({
@@ -662,6 +703,59 @@ export class MapView {
           geometry: { type: 'Point', coordinates: it.coord },
         })),
     });
+  }
+
+  /**
+   * Lớp "Biển báo trên tuyến": rows = [{ key, coord, group, art?, value?, icon?, source }] (js/main.js). Dòng có hình
+   * biển vẽ hình biển (viền theo nguồn); camera, trạm thu phí, điểm cộng đồng vẽ biểu tượng như lớp điểm cảnh báo.
+   */
+  async setRouteSigns(rows) {
+    const gen = ++this.routeSignsGen;
+    const list = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r.coord));
+    for (const r of list) {
+      if (!r.art) continue;
+      const id = routeSignImageId(r);
+      if (this.learnedImages.has(id)) continue;
+      const data = await signImage(r, { ring: ROUTE_SIGN_RING[r.source] || ROUTE_SIGN_RING.osm });
+      if (gen !== this.routeSignsGen) return;
+      if (!data) continue;
+      this.learnedImages.set(id, data);
+      if (this.map && !this.map.hasImage(id)) this.map.addImage(id, data, { pixelRatio: LEARNED_RATIO });
+    }
+    const rank = { camera: 0, limit: 1, prohibit: 2 };
+    this.#setData('routesigns', {
+      type: 'FeatureCollection',
+      features: list
+        .map((r) => ({ r, img: r.art ? routeSignImageId(r) : `bd-${r.icon || 'hazard'}` }))
+        .filter(({ r, img }) => (r.art ? this.learnedImages.has(img) : true))
+        .map(({ r, img }) => ({
+          type: 'Feature',
+          properties: { key: r.key, img, major: r.group === 'camera' || r.group === 'limit', rank: rank[r.group] ?? 3 },
+          geometry: { type: 'Point', coordinates: r.coord },
+        })),
+    });
+  }
+
+  /** Bỏ lớp "Biển báo trên tuyến". */
+  clearRouteSigns() {
+    this.routeSignsGen++;
+    this.#setData('routesigns', EMPTY);
+    this.#setData('rshl', EMPTY);
+  }
+
+  /** Bật/tắt lớp "Biển báo trên tuyến" (dữ liệu giữ nguyên). */
+  setRouteSignsVisible(on) {
+    this.routeSignsOn = Boolean(on);
+    for (const id of ['bd-routesigns', 'bd-routesigns-major']) {
+      if (this.map?.getLayer(id)) this.map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    }
+  }
+
+  /** Vòng sáng quanh một điểm trong 3 giây (chạm vào một dòng của danh sách). */
+  highlight(coord, ms = 3000) {
+    clearTimeout(this.rshlTimer);
+    this.#setData('rshl', { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: coord } });
+    this.rshlTimer = setTimeout(() => this.#setData('rshl', EMPTY), ms);
   }
 
   /** Ẩn lớp biển do camera ghi nhận. */

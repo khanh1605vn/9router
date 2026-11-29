@@ -51,7 +51,8 @@ export function describePoint(p, { roadLimit: road = null } = {}) {
   };
 }
 
-const SETTING_OF = { camera: 'alertCamera', toll: 'alertToll', rail: 'alertRail', report: 'alertReport' };
+// Công tắc cài đặt của từng loại điểm (cũng dùng cho danh sách "Biển báo trên tuyến", js/routescanctl.js).
+export const SETTING_OF = { camera: 'alertCamera', toll: 'alertToll', rail: 'alertRail', report: 'alertReport' };
 
 // Hướng ghi trên camera (direction / camera:direction, roaddata.js giữ ở p.dir):
 // - forward/backward trên một nút của đường (biết hướng vẽ p.wb): chiều xe chịu kiểm soát. Xe đi lệch chiều đó quá
@@ -119,8 +120,8 @@ export function alertFamily(p) {
 }
 
 /** Thứ tự ưu tiên khi nhiều điểm là cùng một thứ: bản đồ, rồi dữ liệu cộng đồng, rồi điểm người dùng tự đánh dấu. */
-const sourceRank = (p) => (p.kind === 'report' ? 2 : p.src === 'community' ? 1 : 0);
-const sameThing = (a, b) => alertFamily(a) === alertFamily(b) && distance(a.coord, b.coord) <= ALERT_DUP_M;
+export const sourceRank = (p) => (p.kind === 'report' ? 2 : p.src === 'community' ? 1 : 0);
+export const sameThing = (a, b) => alertFamily(a) === alertFamily(b) && distance(a.coord, b.coord) <= ALERT_DUP_M;
 
 /** Hướng (độ) của tuyến dẫn đường ở đoạn index; đoạn quá ngắn thì lấy đoạn kế tiếp. null nếu không có. */
 function routeBearing(coords, index) {

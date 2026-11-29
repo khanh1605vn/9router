@@ -1,6 +1,6 @@
 // Điều phối toàn bộ ứng dụng: trạng thái màn hình, vòng xử lý mỗi lần định vị, và các thao tác của người dùng.
 
-import { distance, formatClock, formatDistance, formatDuration } from './geo.js';
+import { distance, formatClock, formatDistance, formatDuration, pointAtDistance } from './geo.js';
 import { REPORT_TYPES, store } from './store.js';
 import { LocationService } from './location.js';
 import { MapView } from './mapview.js';
@@ -13,6 +13,8 @@ import { ADM, reverseGeocode, searchPlaces } from './search.js';
 import { modernizeAddressText } from './admin2025.js';
 import { GLYPH_COLORS, glyphIcon, lineIcon, maneuverIcon } from './icons.js';
 import { SignEngine } from './signengine.js';
+import { codeLine, MAX_ROWS, summarize } from './routescan.js';
+import { cardLine, combineRows, LocalBackend, routePoints, RouteScanner, scanState, sourceText, WorkerBackend } from './routescanctl.js';
 import { categoryEnabled, formatNumberVi, lookupSign, SIGN_CATEGORIES } from './signs.js';
 import { signSvg } from './signart.js';
 import { CameraController, learnedCaption } from './camctl.js';
@@ -169,6 +171,7 @@ const map = new MapView($('map'), {
   onLongPress: (coord) => pickOnMap(coord),
   onPointClick: (props) => showPoint(props),
   onAltClick: (index) => selectRoute(index),
+  onRouteSignClick: (key) => showRouteSignDetail(key),
 });
 
 // ---------- Tiện ích giao diện ----------
@@ -850,10 +853,6 @@ function renderStrip(signResult) {
   strip.hidden = items.length === 0;
 }
 
-// Mục lấy từ thẻ mô tả chính đèn tín hiệu, vạch qua đường, gờ giảm tốc, đường ngang hay vòng xuyến (không phải
-// thẻ biển traffic_sign): dữ liệu không cho biết ở đó có biển thật, nên chỉ ghi "tương ứng biển".
-const EQUIVALENT_KIND = /^(signals|crossing|calming|rail|roundabout)(:|$)/;
-
 // Câu phải có ở mọi chỗ giải thích một biển do camera ghi nhận (PLAN §7).
 const OBEY_REAL_SIGNS = 'Luôn tuân theo biển báo và hiệu lệnh thực tế trên đường.';
 
@@ -865,13 +864,8 @@ function showSignDetail() {
   const cur = state.alertSign;
   if (!cur) return;
   const { item, distance: d } = cur;
-  let codeLine = null;
-  if (item.code) {
-    codeLine =
-      item.derived || EQUIVALENT_KIND.test(item.kind || '')
-        ? `Tương ứng biển ${item.code} theo QCVN 41:2024`
-        : `Biển ${item.code} theo QCVN 41:2024`;
-  }
+  // "Biển … theo QCVN 41:2024" hay "Tương ứng biển …" (mục suy ra, thông tin tương đương biển): js/routescan.js.
+  const code = codeLine(item);
   const dist = el('p', { class: 'sign-detail-dist' }, detailDistText(d));
   // Biển do camera ghi nhận hoặc nhập từ tệp: ghi chú của bộ máy biển báo đã nói rõ nguồn và độ tin cậy.
   let source = 'Nguồn: dữ liệu OpenStreetMap. Luôn tuân theo biển báo thực tế trên đường.';
@@ -890,7 +884,7 @@ function showSignDetail() {
         'div',
         { class: 'sign-detail' },
         el('span', { class: 'sign-detail-art', html: signSvg(item.art, { size: 88, value: item.value, title: item.title }) }),
-        el('div', { class: 'min0' }, codeLine ? el('p', { class: 'sub' }, codeLine) : null, dist)
+        el('div', { class: 'min0' }, code ? el('p', { class: 'sub' }, code) : null, dist)
       ),
       cap ? el('p', { class: 'sub learned-cap' }, cap) : null,
       note ? el('p', { class: 'note' }, note) : null,
@@ -915,6 +909,427 @@ function syncSignDetail(show) {
   }
   state.detail = null;
   if (overlayStack.length === 1 && overlayStack[0] === 'modal') closeOverlays();
+}
+
+// ---------- Biển báo trên tuyến (js/routescan.js, js/routescanctl.js) ----------
+
+// Bộ đếm mỗi ngày của bộ quét nằm trong localStorage; trình duyệt chặn bộ nhớ thì vẫn chạy (chỉ đếm trong phiên).
+const safeStorage = {
+  getItem: (k) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (k, v) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* bỏ qua */
+    }
+  },
+};
+/** Xe đang chạy (đang lái, từ 2 m/s): danh sách chỉ để xem, không chạm. */
+const movingNow = () => isDriving() && (state.fix?.speed || 0) >= 2;
+
+/** Không có worker: xét ngay trên trang; xe đang chạy thì nghỉ 250 ms giữa hai đoạn để bản đồ không giật. */
+const localScanBackend = () => new LocalBackend({ roads, pace: () => (movingNow() ? 250 : 0) });
+
+function makeScanBackend() {
+  try {
+    if (typeof Worker === 'function') return new WorkerBackend();
+  } catch {
+    /* trình duyệt không chạy được module worker */
+  }
+  return localScanBackend();
+}
+
+const routeScan = new RouteScanner({
+  roads,
+  makeBackend: makeScanBackend,
+  enabled: () => store.settings.routeScan !== false,
+  storage: safeStorage,
+  // Trang bị ẩn thì không tải, trừ khi đang chiếu lên màn hình xe (Android Auto, khoá màn hình điện thoại khi lái):
+  // như obdShouldPause. carBridge khai báo phía dưới; hàm này chỉ được gọi sau khi đã có tuyến.
+  visible: () => {
+    if (typeof document === 'undefined' || !document.hidden) return true;
+    try {
+      return Boolean(carBridge?.carConnected);
+    } catch {
+      return false;
+    }
+  },
+});
+let scanFellBack = false;
+// Worker hỏng: chuyển sang chạy trên trang một lần (hỏng tiếp thì thôi, vẫn giữ kết quả đã có).
+routeScan.fallback = () => {
+  if (scanFellBack) return null;
+  scanFellBack = true;
+  return localScanBackend();
+};
+
+const RS_FILTERS = {
+  all: () => true,
+  camera: (r) => r.group === 'camera',
+  limit: (r) => r.group === 'limit',
+  prohibit: (r) => r.group === 'prohibit',
+  other: (r) => !['camera', 'limit', 'prohibit'].includes(r.group),
+};
+const RS_CHUNK = 40; // số dòng vẽ mỗi khung hình
+const RS_DISCLAIMER =
+  'Chỉ gồm những gì có trong dữ liệu OpenStreetMap, dữ liệu cộng đồng và điểm bạn tự đánh dấu. Không có trong danh sách ' +
+  'không có nghĩa là không có biển hay camera. Luôn tuân theo biển báo thực tế trên đường.';
+const rs = {
+  rows: [], // danh sách của tuyến chính (tuyến đang chọn, hay tuyến đang dẫn đường)
+  filter: 'all',
+  timer: null,
+  lastRender: 0,
+  mapTimer: null,
+  lastMap: 0,
+  nodes: new Map(), // khoá dòng → { li, dist, tag } của bảng đang mở (cập nhật khoảng cách khi dẫn đường)
+  drawGen: 0,
+  signature: '',
+  mapFirst: -1, // dòng đầu tiên trên lớp bản đồ (tuyến dài quá MAX_ROWS mục)
+};
+const svgCache = new Map();
+/** SVG hình biển (signart.js, từ hằng số nội bộ; trị số đã lọc theo mẫu số), nhớ lại theo hình và trị số. */
+function cachedSign(art, value, size = 40) {
+  const k = JSON.stringify([art, value ?? null, size]);
+  let svg = svgCache.get(k);
+  if (!svg) {
+    svg = signSvg(art, { size, value });
+    if (svgCache.size > 300) svgCache.clear();
+    svgCache.set(k, svg);
+  }
+  return svg;
+}
+
+/** Tuyến của một mã trong bộ quét: 'nav' khi đang dẫn đường, không thì số thứ tự thẻ tuyến. */
+const scanRouteOf = (id) => (id === 'nav' ? state.route : state.routes[Number(id)]) || null;
+/** Các cài đặt làm thay đổi kết quả xét (loại xe, nhóm biển, nhóm điểm). */
+const scanSignature = () => {
+  const s = store.settings;
+  return JSON.stringify([s.vehicle, ...SIGN_CATEGORIES.map((c) => categoryEnabled(c.key, s))]);
+};
+
+/** Các dòng của tuyến id: biển từ bộ quét, điểm bản đồ dọc tuyến, điểm tự đánh dấu, điểm cộng đồng. */
+function rowsFor(snap, id) {
+  const res = snap.results?.[id];
+  const route = scanRouteOf(id);
+  if (!res || !route) return [];
+  const points = [...(snap.points || []), ...warnReportPoints(), ...(communityOn() ? community.points : [])];
+  const pts = routePoints(route, points, { settings: store.settings, profile: res.profile });
+  return combineRows(res.items, pts).map((r) => (r.coord ? r : { ...r, coord: pointAtDistance(route.coords, route.cum, r.s).point }));
+}
+
+/** Bắt đầu xét biển trên tuyến: mode 'preview' (các thẻ tuyến) hoặc 'nav' (tuyến đang dẫn đường). */
+function startRouteScan(mode, keepBudget = false) {
+  map.clearRouteSigns();
+  rs.rows = [];
+  rs.signature = scanSignature();
+  const s = store.settings;
+  const opts = { vehicle: s.vehicle, settings: { ...s }, departAt: Date.now(), mode, keepBudget };
+  if (mode === 'nav') {
+    if (!state.route) return;
+    routeScan.start([{ id: 'nav', route: state.route }], { ...opts, primaryId: 'nav', keepBudget: true });
+  } else {
+    routeScan.start(
+      state.routes.map((route, i) => ({ id: String(i), route })),
+      { ...opts, primaryId: String(state.selected) }
+    );
+  }
+  renderRouteSigns(true);
+}
+
+function stopRouteScan() {
+  routeScan.cancel();
+  map.clearRouteSigns();
+  rs.rows = [];
+  rs.nodes.clear();
+  $('btnRouteSigns').hidden = true;
+  $('btnNavSigns').hidden = true;
+  rs.mapFirst = -1;
+}
+
+/** Vẽ lại (tối đa mỗi 500 ms): dòng trên thẻ tuyến, nút, lớp bản đồ, bảng đang mở. */
+function scheduleRouteSigns() {
+  if (rs.timer) return;
+  const wait = Math.max(0, 500 - (Date.now() - rs.lastRender));
+  rs.timer = setTimeout(() => {
+    rs.timer = null;
+    renderRouteSigns();
+  }, wait);
+}
+
+function renderRouteSigns(force = false) {
+  rs.lastRender = Date.now();
+  const snap = routeScan.snapshot();
+  const id = snap.primaryId;
+  if (id == null) return;
+  if (state.mode === 'routes') {
+    for (const node of document.querySelectorAll('#routeList .route-signs')) {
+      const rid = node.dataset.route;
+      if (rid === id) continue; // tuyến chính: ngay dưới đây
+      const text = cardLine(snap, rid, rowsFor(snap, rid));
+      if (node.textContent !== text) node.textContent = text;
+    }
+  }
+  rs.rows = rowsFor(snap, id);
+  if (state.mode === 'routes') {
+    const card = document.querySelector(`#routeList .route-signs[data-route="${id}"]`);
+    const text = cardLine(snap, id, rs.rows);
+    if (card && card.textContent !== text) card.textContent = text;
+    const btn = $('btnRouteSigns');
+    btn.hidden = !snap.results?.[id];
+    $('btnRouteSignsText').textContent = rs.rows.length ? `Biển báo trên tuyến (${rs.rows.length})` : 'Biển báo trên tuyến';
+  }
+  // Bản đồ: tối đa mỗi 2 giây trong lúc quét.
+  const now = Date.now();
+  if (force || now - rs.lastMap >= 2000) {
+    rs.lastMap = now;
+    drawRouteSignsMap();
+  } else if (!rs.mapTimer) {
+    rs.mapTimer = setTimeout(() => {
+      rs.mapTimer = null;
+      rs.lastMap = Date.now();
+      drawRouteSignsMap();
+    }, 2000 - (now - rs.lastMap));
+  }
+  if (!$('routeSignsPanel').hidden) renderRouteSignsPanel(false);
+  renderNavNext();
+}
+
+/** Chỉ số dòng đầu tiên còn ở phía trước xe (đang dẫn đường), hoặc 0. */
+function firstAheadIndex() {
+  if (state.mode !== 'nav' || !state.progress) return 0;
+  const at = state.progress.s - 30;
+  const i = rs.rows.findIndex((r) => r.s >= at);
+  return i < 0 ? rs.rows.length : i;
+}
+
+/**
+ * Lớp bản đồ: mọi dòng khi không quá MAX_ROWS; nhiều hơn thì MAX_ROWS dòng tính từ dòng đầu tiên còn ở phía trước xe
+ * (đang dẫn đường), vẽ lại khi xe đi qua bớt dòng (onFix).
+ */
+function drawRouteSignsMap() {
+  map.setRouteSignsVisible(store.settings.routeSignsMap !== false);
+  if (routeScan.snapshot().primaryId == null) return;
+  const first = rs.rows.length > MAX_ROWS ? firstAheadIndex() : 0;
+  rs.mapFirst = first;
+  map.setRouteSigns(rs.rows.slice(first, first + MAX_ROWS));
+}
+
+const kmText = (m) => formatDistance(m).replace(' ', '\u00a0');
+
+/** Các ghi chú đầu bảng: phần đã kiểm tra, độ phủ giới hạn tốc độ, lời rào. */
+function routeSignNotes(snap, res, rows) {
+  const notes = [];
+  if (!res) {
+    notes.push({ text: 'Đang kiểm tra biển báo trên tuyến…', strong: true });
+  } else {
+    const st = scanState(snap, res);
+    const sum = summarize(rows, res.profile, res);
+    if (st.scanning || res.missing > 0) notes.push({ text: `Đã kiểm tra ${kmText(res.evaluated)}/${kmText(res.total)} tuyến.`, strong: true });
+    if (snap.status === 'paused') notes.push({ text: 'Máy chủ bản đồ đang bận, sẽ kiểm tra tiếp sau.', strong: true });
+    else if (snap.status === 'offline') notes.push({ text: 'Đang mất mạng: chỉ dùng dữ liệu đã lưu trên máy.', strong: true });
+    else if (snap.status === 'full') {
+      notes.push({ text: 'Bộ nhớ máy đầy: không lưu được dữ liệu bản đồ mới nên đã thôi tải. Chỉ dùng dữ liệu đã có trên máy.', strong: true });
+    } else if (snap.status === 'saver') {
+      notes.push({ text: 'Điện thoại đang bật Tiết kiệm dữ liệu: chỉ dùng dữ liệu đã có trên máy, tải thêm khi bắt đầu dẫn đường.' });
+    } else if (snap.status === 'off') notes.push({ text: 'Đang tắt “Kiểm tra biển báo trên tuyến” trong Cài đặt: chỉ dùng dữ liệu đã có trên máy.' });
+    else if (snap.status === 'capped') {
+      notes.push({ text: 'Đã tải đủ lượt cho phép lúc này: phần còn lại được kiểm tra khi xe tới gần hoặc vào hôm sau.' });
+    }
+    if (!st.scanning && res.missing > 0) {
+      notes.push({ text: `Chưa có dữ liệu cho khoảng ${Math.round((100 * res.missing) / Math.max(1, res.total))}% tuyến.` });
+    }
+    if (snap.gaveUp > 0) notes.push({ text: `${snap.gaveUp} ô dữ liệu tải hỏng nhiều lần, chuyến này không thử lại.` });
+    const day = routeScan.dayCount();
+    if (day.n > 0) {
+      const mb = day.bytes / 1e6;
+      const size = mb < 1 ? 'dưới 1 MB' : `khoảng ${formatNumberVi(Math.round(mb), 0)} MB`;
+      notes.push({ text: `Hôm nay đã tải ${day.n} ô dữ liệu dọc tuyến (${size}).` });
+    }
+    if (res.evaluated > 0) {
+      notes.push({
+        text:
+          sum.limitCoverage > 0
+            ? `${Math.round(100 * sum.limitCoverage)}% quãng đường đã kiểm tra có dữ liệu giới hạn tốc độ.`
+            : 'Chưa có dữ liệu giới hạn tốc độ trên tuyến này. Hãy dùng Tốc độ tối đa tự đặt trong Cài đặt.',
+      });
+    }
+    if (rows.some((r) => r.derived)) {
+      notes.push({ text: 'Nhiều mục suy ra từ bản đồ (đèn tín hiệu, vòng xuyến, đường một chiều…), không phải biển thật được nhập vào bản đồ.' });
+    }
+    if (rows.some((r) => r.stale)) notes.push({ text: 'Một số đoạn dùng dữ liệu đã lưu từ lâu, đang chờ tải bản mới.' });
+    notes.push({ text: 'Lệnh cấm theo giờ được xét theo giờ dự kiến xe tới từng chỗ (ước tính, xe đi chậm hơn thì có thể khác).' });
+  }
+  notes.push({ text: RS_DISCLAIMER });
+  return notes;
+}
+
+/** Một dòng của bảng. nav: { at } khi đang dẫn đường. */
+function routeSignRow(r, nav, moving) {
+  const art = el('span', { class: 'rs-art' });
+  if (r.art) art.innerHTML = cachedSign(r.art, r.value);
+  else {
+    const icon = r.icon || 'hazard';
+    art.append(el('span', { class: 'rs-glyph', style: `background:${GLYPH_COLORS[icon] || GLYPH_COLORS.hazard}`, html: glyphIcon(icon, 26) }));
+  }
+  const meta = [codeLine(r), sourceText(r), r.note && r.group === 'camera' ? r.note : null, r.stale ? 'dữ liệu cũ' : null]
+    .filter(Boolean)
+    .join(' · ');
+  const text = el('span', { class: 'rs-text' }, el('span', { class: 'rs-title' }, r.title), meta ? el('span', { class: 'rs-meta' }, meta) : null);
+  if (r.turnAgainst) text.append(el('span', { class: 'rs-meta rs-warn' }, 'Tuyến này đi đúng hướng bị cấm ở đây. Hãy theo biển thực tế và tìm đường khác nếu cần.'));
+  const tag = el('span', { class: 'rs-next-tag' }, 'Tiếp theo');
+  tag.hidden = true;
+  text.prepend(tag);
+  const dist = el('span', { class: 'rs-dist' }, formatDistance(nav ? r.s - nav.at : r.s));
+  const btn = el(
+    'button',
+    { class: 'rs-row', type: 'button', 'aria-disabled': moving ? 'true' : null, onclick: () => tapRouteSign(r.key) },
+    art,
+    text,
+    dist
+  );
+  const li = el('li', {}, btn);
+  rs.nodes.set(r.key, { li, btn, dist, tag, s: r.s });
+  return li;
+}
+
+/** Vẽ bảng "Biển báo trên tuyến" (từng phần RS_CHUNK dòng mỗi khung hình, tối đa MAX_ROWS dòng). */
+function renderRouteSignsPanel(scroll = false) {
+  const snap = routeScan.snapshot();
+  const id = snap.primaryId;
+  const res = snap.results?.[id];
+  const rows = rs.rows;
+  $('routeSignsTitle').textContent = rows.length ? `Biển báo trên tuyến (${rows.length})` : 'Biển báo trên tuyến';
+  $('rsNotes').replaceChildren(...routeSignNotes(snap, res, rows).map((n) => el('p', { class: n.strong ? 'rs-strong' : '' }, n.text)));
+  for (const b of $('rsFilters').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.filter === rs.filter));
+  const nav = state.mode === 'nav' && state.progress ? { at: state.progress.s } : null;
+  const moving = movingNow();
+  $('rsMoving').hidden = !moving;
+  const shown = rows.filter(RS_FILTERS[rs.filter] || RS_FILTERS.all).filter((r) => !nav || r.s >= nav.at - 30);
+  const list = $('rsList');
+  // Cùng các dòng như lần vẽ trước (chỉ khác ghi chú, khoảng cách): khỏi vẽ lại, giữ chỗ đang cuộn.
+  const key = `${rs.filter}|${shown.map((r) => `${r.key}~${r.title}~${r.also?.join('') || ''}`).join('|')}`;
+  if (!scroll && key === rs.listKey) {
+    markRouteSignProgress();
+    return;
+  }
+  rs.listKey = key;
+  const body = list.closest('.panel-body');
+  const keepTop = body ? body.scrollTop : 0;
+  list.replaceChildren();
+  rs.nodes.clear();
+  const gen = ++rs.drawGen;
+  const total = Math.min(shown.length, MAX_ROWS);
+  const more = shown.length - total;
+  $('rsMore').hidden = more <= 0;
+  // Các mục xa hơn chưa có trong bảng (và có thể chưa có trên bản đồ): hiện dần khi xe đi tới.
+  $('rsMore').textContent = more > 0 ? `Còn ${more} mục nữa ở xa hơn trên tuyến, sẽ hiện khi xe đi tới gần.` : '';
+  if (!shown.length) list.append(el('li', { class: 'note' }, res ? 'Chưa có mục nào trong dữ liệu ở phần đã kiểm tra.' : ''));
+  let i = 0;
+  const step = () => {
+    if (gen !== rs.drawGen) return;
+    const frag = document.createDocumentFragment();
+    for (const end = Math.min(total, i + RS_CHUNK); i < end; i++) frag.append(routeSignRow(shown[i], nav, moving));
+    list.append(frag);
+    if (i < total) requestAnimationFrame(step);
+    else {
+      markRouteSignProgress();
+      if (!scroll && body) body.scrollTop = keepTop;
+      if (scroll && nav) {
+        const next = shown.find((r) => r.s >= nav.at - 10);
+        rs.nodes.get(next?.key)?.li.scrollIntoView({ block: 'center' });
+      }
+    }
+  };
+  step();
+}
+
+/** Đang dẫn đường: khoảng cách từ xe, ẩn mục đã qua, đánh dấu "Tiếp theo" (chỉ đổi chữ, không vẽ lại bảng). */
+function markRouteSignProgress() {
+  const nav = state.mode === 'nav' && state.progress ? state.progress.s : null;
+  let nextSet = false;
+  const moving = movingNow();
+  for (const [, n] of rs.nodes) {
+    if (moving) n.btn.setAttribute('aria-disabled', 'true');
+    else n.btn.removeAttribute('aria-disabled');
+    if (nav == null) continue;
+    const ahead = n.s - nav;
+    n.li.hidden = ahead < -30;
+    const isNext = !nextSet && ahead >= -10;
+    if (isNext) nextSet = true;
+    n.tag.hidden = !isNext;
+    n.btn.classList.toggle('next', isNext);
+    n.dist.textContent = formatDistance(Math.max(0, ahead));
+  }
+  if ($('rsMoving')) $('rsMoving').hidden = !moving || $('routeSignsPanel').hidden;
+}
+
+/**
+ * Nút "Tiếp theo 350 m: …" (mục kế tiếp của Biển báo trên tuyến) ở hàng riêng của bảng dẫn đường; chưa có mục nào
+ * phía trước thì ghi "Biển báo trên tuyến". Chạm vào thì mở danh sách.
+ */
+function renderNavNext() {
+  const btn = $('btnNavSigns');
+  const line = $('navRouteNext');
+  const snap = routeScan.snapshot();
+  if (state.mode !== 'nav' || snap.primaryId !== 'nav' || !snap.results?.nav) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const at = state.progress ? state.progress.s : null;
+  const next = at == null ? null : rs.rows.find((r) => r.s >= at - 10);
+  // Khoảng cách đứng trước để luôn thấy được khi tên dài bị cắt bớt (tối đa hai dòng).
+  const text = next ? `Tiếp theo ${formatDistance(Math.max(0, next.s - at))}: ${next.title}` : 'Biển báo trên tuyến';
+  if (line.textContent !== text) line.textContent = text;
+}
+
+function openRouteSigns() {
+  rs.listKey = '';
+  renderRouteSignsPanel(true);
+  openOverlay('routeSignsPanel');
+}
+
+/** Chạm vào một dòng: bay tới chỗ đó trên bản đồ (không khi xe đang chạy). */
+function tapRouteSign(key) {
+  if (movingNow()) {
+    toast('Dừng xe để xem trên bản đồ.');
+    return;
+  }
+  const r = rs.rows.find((x) => x.key === key);
+  if (!r || !Array.isArray(r.coord)) return;
+  closeOverlays();
+  map.flyTo(r.coord, 17);
+  map.highlight(r.coord);
+}
+
+/** Chạm vào biển trên tuyến trên bản đồ: hộp chi tiết. */
+function showRouteSignDetail(key) {
+  const r = rs.rows.find((x) => x.key === key);
+  if (!r) return;
+  const at = state.mode === 'nav' && state.progress ? state.progress.s : null;
+  const distText = at == null ? `Cách đầu tuyến ${formatDistance(r.s)}` : r.s >= at ? detailDistText(r.s - at) : 'Đã đi qua';
+  const art = r.art
+    ? el('span', { class: 'sign-detail-art', html: signSvg(r.art, { size: 88, value: r.value, title: r.title }) })
+    : el('span', { class: 'sign-detail-art rs-glyph', style: `background:${GLYPH_COLORS[r.icon] || GLYPH_COLORS.hazard}`, html: glyphIcon(r.icon || 'hazard', 44) });
+  const code = codeLine(r);
+  openModal(
+    r.title,
+    el(
+      'div',
+      { class: 'view' },
+      el('div', { class: 'sign-detail' }, art, el('div', { class: 'min0' }, code ? el('p', { class: 'sub' }, code) : null, el('p', { class: 'sign-detail-dist' }, distText))),
+      r.turnAgainst ? el('p', { class: 'note rs-warn' }, 'Tuyến này đi đúng hướng bị cấm ở đây. Hãy theo biển thực tế và tìm đường khác nếu cần.') : null,
+      r.note ? el('p', { class: 'note' }, r.note) : null,
+      r.stale ? el('p', { class: 'note' }, 'Dữ liệu của đoạn này đã lưu từ lâu, đang chờ tải bản mới.') : null,
+      el('p', { class: 'note' }, `Nguồn: ${sourceText(r)}. ${OBEY_REAL_SIGNS}`)
+    )
+  );
 }
 
 // ---------- Dẫn đường ----------
@@ -970,6 +1385,7 @@ function beginRoute(route) {
   state.progress = null;
   state.navIconKey = '';
   map.setRoutes([route], 0);
+  startRouteScan('nav'); // giờ khởi hành thật: luật theo giờ xét theo giờ dự kiến tới từng đoạn
   map.setDestination(state.place.coord);
   // Trước khi có định vị đầu tiên: hiện sẵn chỗ rẽ đầu tiên.
   const first = route.steps[1] || route.steps[0];
@@ -1009,6 +1425,7 @@ function endNav(arrived = false) {
   state.route = null;
   state.tracker = null;
   state.progress = null;
+  stopRouteScan();
   map.clearRoutes();
   map.setDestination(null);
   map.setNearTurn(false);
@@ -1159,6 +1576,15 @@ function onFix(fix) {
     }
     renderNav(p);
     map.setProgress(state.tracker.total ? p.s / state.tracker.total : 0);
+    // Biển báo trên tuyến: tải trước các ô phía trước xe (tối đa mỗi 5 giây), chữ "Tiếp theo trên tuyến".
+    if (p.onRoute && Date.now() - (state.scanAt || 0) >= 5000) {
+      state.scanAt = Date.now();
+      routeScan.progress(p.s);
+    }
+    renderNavNext();
+    if (!$('routeSignsPanel').hidden) markRouteSignProgress();
+    // Tuyến dài (quá MAX_ROWS mục): lớp bản đồ trượt theo xe.
+    if (rs.rows.length > MAX_ROWS && Math.abs(firstAheadIndex() - rs.mapFirst) >= 20) drawRouteSignsMap();
     map.setNearTurn(p.next != null && p.distToNext < 160);
     if (p.cue) {
       // Chỉ câu rẽ ngay được ngắt câu cảnh báo đang đọc (câu đó được đọc lại sau); câu "Còn … mét" thì xếp hàng.
@@ -1280,6 +1706,7 @@ function showPlace(place, fly = true) {
   const far = state.fix ? `Cách bạn ${formatDistance(distance(state.fix.coord, place.coord))}` : '';
   const { address, hint } = placeAddress(place);
   $('placeAddress').textContent = [address, hint, far].filter(Boolean).join(' · ');
+  stopRouteScan();
   map.clearRoutes();
   map.setDestination(place.coord);
   setMode('place');
@@ -1290,6 +1717,7 @@ function closePlace() {
   state.routeAbort?.abort();
   state.place = null;
   state.routes = [];
+  stopRouteScan();
   map.clearRoutes();
   map.setDestination(null);
   setMode('browse');
@@ -1328,7 +1756,9 @@ function renderRoutes() {
         el('div', { class: 'route-time' }, formatDuration(r.duration)),
         el('div', { class: 'route-meta' }, formatDistance(r.distance)),
         r.summary ? el('div', { class: 'route-via' }, `Qua ${r.summary}`) : null,
-        tags.childElementCount ? tags : null
+        tags.childElementCount ? tags : null,
+        // "Trên tuyến: 3 camera · 12 biển · giới hạn 40–80 km/h" (renderRouteSigns điền, chỉ đổi chữ)
+        el('div', { class: 'route-signs', 'data-route': String(i) })
       )
     );
   });
@@ -1339,6 +1769,7 @@ function selectRoute(index) {
   state.selected = index;
   renderRoutes();
   map.setRoutes(state.routes, index);
+  startRouteScan('preview', true); // tuyến vừa chọn được tải thêm dữ liệu; vẫn tính chung số ô đã tải
 }
 
 async function planRoute() {
@@ -1347,6 +1778,7 @@ async function planRoute() {
   const origin = state.fix?.coord || map.center;
   if (!state.fix) toast('Chưa có vị trí GPS — tạm lấy tâm bản đồ làm điểm xuất phát.');
   state.routes = [];
+  stopRouteScan();
   $('routesTitle').textContent = `Đến ${place.name}`;
   $('routesNote').textContent = 'Đang tìm đường…';
   $('routeList').replaceChildren();
@@ -1375,6 +1807,7 @@ async function planRoute() {
     $('btnSimulate').disabled = false;
     renderRoutes();
     map.setRoutes(routes, 0);
+    startRouteScan('preview');
     syncLayout();
     map.fitRoute(routes[0].coords);
   } catch (err) {
@@ -1888,6 +2321,7 @@ function applyObdPause() {
   car.client?.setPaused(obdShouldPause());
 }
 carBridge?.onChange(applyObdPause);
+carBridge?.onChange(() => routeScan.wake()); // vừa nối màn hình xe khi trang đang ẩn: bộ quét tải tiếp
 
 /**
  * Dữ liệu thô cho thông điệp "state" lên màn hình xe (carbridge.js tự kiểm tra và giới hạn). Cầu nối chỉ gọi hàm này
@@ -1971,6 +2405,8 @@ function renderSettings() {
   $('optCommunity').checked = s.communityData !== false;
   renderCommunityLine();
   for (const c of SIGN_CATEGORIES) $(signOptId(c)).checked = categoryEnabled(c.key, s);
+  $('optRouteScan').checked = s.routeScan !== false;
+  $('optRouteSignsMap').checked = s.routeSignsMap !== false;
   $('optObdSpeed').checked = s.obdUseSpeed;
   $('optCarUi').value = s.carUi;
   $('optTheme').value = s.theme;
@@ -2027,6 +2463,14 @@ function bindSettings() {
       updateWakeLock();
     });
   }
+  $('optRouteScan').addEventListener('change', (e) => {
+    store.set('routeScan', e.target.checked);
+    routeScan.wake();
+  });
+  $('optRouteSignsMap').addEventListener('change', (e) => {
+    store.set('routeSignsMap', e.target.checked);
+    drawRouteSignsMap();
+  });
   $('optTolerance').addEventListener('change', (e) => store.set('overTolerance', Number(e.target.value)));
   $('optCustomMax').addEventListener('change', (e) => store.set('customMax', Number(e.target.value)));
   $('optTheme').addEventListener('change', (e) => {
@@ -2131,6 +2575,7 @@ function bind() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') voice.wake();
+    routeScan.wake(); // trang hiện lại: bộ quét tải tiếp (trang ẩn thì không tải)
     updateWakeLock();
     applyObdPause(); // trang bị ẩn thì thôi hỏi xe để đỡ tốn pin, trừ khi đang chiếu lên màn hình xe
   });
@@ -2170,6 +2615,16 @@ function bind() {
     openOverlay('stepsPanel');
   });
   $('btnStepsBack').addEventListener('click', () => closeOverlays());
+  $('btnRouteSigns').addEventListener('click', openRouteSigns);
+  $('btnNavSigns').addEventListener('click', openRouteSigns);
+  $('btnRouteSignsBack').addEventListener('click', () => closeOverlays());
+  $('rsFilters').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (!b) return;
+    rs.filter = b.dataset.filter;
+    renderRouteSignsPanel(false);
+  });
+  window.addEventListener('online', () => routeScan.wake());
   $('btnModalClose').addEventListener('click', () => closeOverlays());
   $('modal').addEventListener('click', (e) => {
     if (e.target === $('modal')) closeOverlays();
@@ -2267,9 +2722,20 @@ async function boot() {
   refreshPoints();
 
   roads.onUpdate(refreshPoints);
+  // Biển báo trên tuyến: lượt tải quanh xe lưu xong một ô thì xét lại các đoạn cần ô đó; kết quả mới thì vẽ lại.
+  roads.onStored((key) => routeScan.stored([key]));
+  routeScan.onChange(scheduleRouteSigns);
   let communityWas = communityOn();
   store.onChange((what) => {
-    if (what === 'reports') refreshPoints();
+    if (what === 'reports') {
+      refreshPoints();
+      scheduleRouteSigns();
+    }
+    // Đổi loại xe hay nhóm biển khi đang xem tuyến hoặc đang dẫn đường: xét lại (dữ liệu đã lưu, không tải thêm).
+    if (what === 'settings' && scanSignature() !== rs.signature && routeScan.snapshot().primaryId != null) {
+      if (state.mode === 'nav') startRouteScan('nav');
+      else if (state.mode === 'routes' && state.routes.length) startRouteScan('preview', true);
+    }
     if (what === 'settings' && communityOn() !== communityWas) {
       communityWas = communityOn();
       // Tắt "Dùng dữ liệu cộng đồng" thì thôi tải hẳn (không chỉ ẩn điểm): ứng dụng Android không liên lạc GitHub Pages.
@@ -2281,6 +2747,7 @@ async function boot() {
   });
   community.onChange(() => {
     refreshPoints();
+    scheduleRouteSigns();
     renderCommunityLine();
   });
   // Tải ngay rồi mỗi 6 giờ; lỗi mạng thì dùng bản đã lưu. Công tắc "Dùng dữ liệu cộng đồng" tắt thì không tải.
@@ -2292,7 +2759,9 @@ async function boot() {
   }
   initCamUi(camctl, { store, map, openModal, closeOverlays, toast }); // mục Cài đặt, nút camera, danh sách biển đã học
   // Bộ chạy thử trên trình duyệt (tests/browser) đặt sẵn globalThis.__BD_TEST__ để đọc bộ điều phối camera.
-  if (globalThis.__BD_TEST__ && typeof globalThis.__BD_TEST__ === 'object') globalThis.__BD_TEST__.controller = camctl;
+  if (globalThis.__BD_TEST__ && typeof globalThis.__BD_TEST__ === 'object') {
+    Object.assign(globalThis.__BD_TEST__, { controller: camctl, map, routeScan });
+  }
   locator.on(onFix);
   locator.onError((err) => {
     const status = $('gpsStatus');

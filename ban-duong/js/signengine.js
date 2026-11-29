@@ -5,7 +5,7 @@
 //    chỗ ngoặt tính từ hình dạng đường.
 // 3. Quyết định khi nào đọc, gộp các mục gần nhau vào một câu, chọn mục hiện trên thanh cảnh báo.
 
-import { angleDiff, bearing, distance, nearestOnLine, pointAtDistance } from './geo.js';
+import { angleDiff, bearing, distance, nearestOnLine, pointAtDistance, projectOnSegment } from './geo.js';
 import { onewayFor, parseMaxspeed, vertexKey } from './roaddata.js';
 import { categoryEnabled, classifyNode, classifyWay, derived, parseDirection, SIGN_CATEGORIES } from './signs.js';
 import { spokenDistance } from './tracker.js';
@@ -24,6 +24,10 @@ const VIA_LATERAL = 8; // nút "via" của cấm rẽ: lệch ngang tối đa (m
 const VIA_TO_END = 15; // nút "via" phải gần cuối đoạn đường đang đi (m)
 const UPCOMING_RANGE = 300;
 const UPCOMING_MAX = 3;
+const PASS_SAME = 30; // xét dọc tuyến: hai mục cùng khoá cách nhau không quá chừng này (m) là cùng một lần đi qua
+// Xét dọc tuyến: lúc lái, mục thường được báo khi còn cách xe tới chừng này (m); hành lang lúc lái (LENGTH) khi đó
+// chứa mục và quãng [s − PASS_REACH, s + LENGTH] quanh nó (passWays, shadowed).
+const PASS_REACH = 200;
 const FORGET = 500; // xe cách xa mục đã báo hơn chừng này thì quên, lần sau quay lại vẫn báo
 const MERGE_GAP = 40; // các mục cách nhau không quá chừng này được đọc chung một câu (m)
 const MAX_PER_SENTENCE = 3;
@@ -158,11 +162,11 @@ function pointAlongWay(way, i, dir, dist) {
 
 /**
  * Chiếu một điểm lên hành lang → { s: quãng đường từ xe (m, âm = đã ở sau lưng), d: lệch ngang (m),
- * index: đoạn của hành lang, right: nằm bên phải chiều đi }.
+ * index: đoạn của hành lang, right: nằm bên phải chiều đi }. from/to: chỉ xét các đoạn from..to−1 (locatePasses).
  */
-function locate(corr, coord) {
+function locate(corr, coord, from = 0, to = corr.coords.length - 1) {
   const { coords, cum } = corr;
-  const hit = nearestOnLine(coord, coords);
+  const hit = nearestOnLine(coord, coords, from, to);
   if (!hit) return null;
   const a = coords[hit.index];
   const [bx, by] = toLocal(coords[hit.index + 1], a);
@@ -189,6 +193,31 @@ function locate(corr, coord) {
   }
   return { s, d, index: hit.index, right: cross < 0 };
 }
+
+/**
+ * Mỗi lần hành lang đi qua gần điểm coord (cách không quá radius m) → [vị trí như locate()], theo thứ tự s. Hành lang dài
+ * của việc xét dọc cả tuyến (routeWindowItems) có thể đi qua cùng một chỗ hai lần (quay đầu trên đường hai chiều, đi
+ * vòng quanh khối nhà): mỗi lần đi qua được xét riêng, như khi xe tới chỗ đó ở lần ấy. Hành lang lúc lái chỉ dài 320 m
+ * và chỉ dùng locate (lần gần nhất). Hai đoạn liền nhau cùng thuộc một lần đi qua khi đỉnh chung của chúng cũng nằm
+ * trong radius; chỉ có một lần đi qua thì kết quả đúng bằng locate().
+ */
+function locatePasses(corr, coord, radius) {
+  const { coords } = corr;
+  const runs = [];
+  let cur = null;
+  for (let i = 0; i + 1 < coords.length; i++) {
+    if (projectOnSegment(coord, coords[i], coords[i + 1]).dist > radius) {
+      cur = null;
+      continue;
+    }
+    if (cur && distance(coord, coords[i]) <= radius) cur.hi = i;
+    else runs.push((cur = { lo: i, hi: i }));
+  }
+  return runs.map((r) => locate(corr, coord, r.lo, r.hi + 1)).filter(Boolean);
+}
+
+/** Giờ dùng cho luật theo giờ ở vị trí s trên hành lang: ctx.nowAt (giờ dự kiến tới chỗ đó) nếu có, không thì ctx.now. */
+const timeAt = (ctx, s) => (ctx.nowAt ? ctx.nowAt(s) : ctx.now);
 
 const corridorBearing = (corr, index) => bearing(corr.coords[index], corr.coords[index + 1]);
 const pointOn = (corr, s) => pointAtDistance(corr.coords, corr.cum, s).point;
@@ -606,14 +635,19 @@ function boundary(corr, a, b, sa, sb) {
   return best == null ? mid : clamp(best, sa, sb);
 }
 
-/** Đang dẫn đường: hành lang là đoạn tuyến phía trước; khớp từng mẫu 20 m với đoạn đường OSM. */
-function navCorridor(nav, roads, vehicle) {
+/**
+ * Đang dẫn đường: hành lang là đoạn tuyến phía trước; khớp từng mẫu 20 m với đoạn đường OSM. length: chiều dài hành
+ * lang (mặc định LENGTH như khi lái; việc xét biển dọc cả tuyến, js/routescan.js, dùng cùng hàm với đoạn dài hơn).
+ * splitDir: tách đoạn khi tuyến đổi chiều trên cùng một đường (quay đầu trên đường hai chiều), để lần đi về được xét
+ * theo đúng chiều về; chỉ dùng cho đoạn dài của việc xét dọc tuyến (hành lang lúc lái giữ nguyên như trước).
+ */
+function navCorridor(nav, roads, vehicle, length = LENGTH, splitDir = false) {
   const { route, s } = nav;
   const rc = route.coords;
   const rcum = route.cum;
   const total = rcum[rcum.length - 1] || 0;
   if (!rc || rc.length < 2 || !(total - s > 1)) return emptyCorridor();
-  const end = Math.min(total, s + LENGTH);
+  const end = Math.min(total, s + length);
   const at = pointAtDistance(rc, rcum, s);
   const corr = { coords: [at.point], cum: [0], pieces: [] };
   const push = (p, rel) => {
@@ -665,7 +699,7 @@ function navCorridor(nav, roads, vehicle) {
   for (let k = 0; k < samples.length; k++) {
     const sm = samples[k];
     const cur = pieces[pieces.length - 1];
-    if (cur && (cur.way ? cur.way.id : null) === (sm.way ? sm.way.id : null)) {
+    if (cur && (cur.way ? cur.way.id : null) === (sm.way ? sm.way.id : null) && (!splitDir || !cur.way || cur.dir === sm.dir)) {
       cur.s1 = sm.s;
       continue;
     }
@@ -1110,18 +1144,49 @@ function featItems(corr, roads, ctx, out) {
 
 /** Các mục của một nút biển (extra: thêm vào mỗi mục, hoặc null). */
 function featItem(feat, all, extra, corr, roads, ctx, out) {
-  const total = lengthOf(corr);
   const features = all.filter((f) => categoryEnabled(f.cat, ctx.settings));
   if (!features.length) return;
-  const loc = locate(corr, feat.coord);
+  // Xét dọc cả tuyến (ctx.passes): mỗi lần tuyến đi qua nút được xét riêng; lúc lái: lần gần nhất.
+  const locs = ctx.passes
+    ? shadowed(locatePasses(corr, feat.coord, feat.onWay ? ON_WAY_LATERAL : OFF_WAY_LATERAL), ctx.passStart)
+    : [locate(corr, feat.coord)];
+  for (const loc of locs) featPass(feat, features, extra, loc, corr, roads, ctx, out);
+}
+
+/**
+ * Bỏ các lần đi qua mà lúc lái không bao giờ thấy riêng: xe chỉ thấy lần đi qua l khi còn cách nó không quá PASS_REACH
+ * m (và không trước đầu tuyến, start); một lần đi qua sau đó, gần nút hơn (lệch ngang ít hơn), đã nằm trong hành lang
+ * LENGTH m của mọi vị trí đó thì locate (lần gần nhất) luôn chọn lần sau.
+ * @param start vị trí đầu tuyến trên hành lang (0 khi hành lang bắt đầu ở đầu tuyến), hoặc -Infinity
+ */
+function shadowed(locs, start = -Infinity) {
+  if (locs.length < 2) return locs;
+  return locs.filter((l, i) => !locs.some((o, j) => j > i && o.d < l.d && o.s - LENGTH <= Math.max(start, l.s - PASS_REACH)));
+}
+
+/**
+ * Các đường trên hành lang lúc lái khi xe tới tầm báo mục ở vị trí s (xét dọc tuyến): đường của các đoạn nằm trong
+ * [s − PASS_REACH, s + LENGTH]. Lúc lái: mọi đường của hành lang (ctx.wayIds).
+ */
+function passWays(corr, s, ctx) {
+  if (!ctx.passes) return ctx.wayIds;
+  const ids = new Set();
+  for (const p of corr.pieces) if (p.way && p.s1 >= s - PASS_REACH && p.s0 <= s + LENGTH) ids.add(p.way.id);
+  return ids;
+}
+
+/** Các mục của một nút biển ở một lần hành lang đi qua nó (loc). */
+function featPass(feat, features, extra, loc, corr, roads, ctx, out) {
+  const total = lengthOf(corr);
   if (!loc || loc.s < 0 || loc.s > total + 1) return;
+  const wayIds = passWays(corr, loc.s, ctx);
   let featWays = null;
   if (feat.onWay) {
     if (loc.d > ON_WAY_LATERAL) return;
     // Nút phải thuộc chính đường trên hành lang: loại nút của đường chui dưới cầu, đường song song.
     const at = roads.waysAtVertex(feat.coord);
     featWays = new Set(at.map((e) => e.way.id));
-    if (!at.some((e) => ctx.wayIds.has(e.way.id))) {
+    if (!at.some((e) => wayIds.has(e.way.id))) {
       const piece = pieceAt(corr.pieces, loc.s);
       if (!piece || piece.way) return;
       const brg = corridorBearing(corr, loc.index);
@@ -1131,7 +1196,7 @@ function featItem(feat, all, extra, corr, roads, ctx, out) {
     if (!isStandaloneSign(feat.tags) || loc.d > OFF_WAY_LATERAL) return;
     // Biển đứng gần một đường khác hơn hẳn thì là biển của đường đó.
     const near = ctx.memo.nearestRoad(roads, feat);
-    if (near && !ctx.wayIds.has(near.id) && near.dist + 2 < loc.d) return;
+    if (near && !wayIds.has(near.id) && near.dist + 2 < loc.d) return;
   }
   for (const f of features) {
     if (!applies(f, feat, loc, featWays, corr, roads, ctx)) continue;
@@ -1156,13 +1221,13 @@ function transitionItems(corr, ctx, out) {
   // Cấm cố định (classifyWay), hoặc cấm theo giờ đang trong giờ cấm (accessAt). Đường có thẻ *:conditional về quyền đi
   // lại thì accessAt quyết định: khung giờ được đi đang đúng ("motor_vehicle=no" + "motor_vehicle:conditional=yes @
   // (22:00-06:00)" lúc 23:00) thắng lệnh cấm cố định của cùng mức.
-  const access = (way, info) => {
+  const access = (way, info, now) => {
     const fixed = info.noAll || (moto ? info.noMoto : info.noCar);
     if (!hasAccessConditional(way.t)) return { no: fixed, all: fixed && info.noAll, timed: false };
-    const a = accessAt(way.t, vehicle, ctx.now);
+    const a = accessAt(way.t, vehicle, now);
     if (!a.no) return { no: false, all: false, timed: false };
     if (!a.timed) return { no: true, all: info.noAll, timed: false };
-    const other = accessAt(way.t, moto ? 'car' : 'moto', ctx.now);
+    const other = accessAt(way.t, moto ? 'car' : 'moto', now);
     return { no: true, all: a.general && other.no && other.general, timed: true };
   };
   const noPass = (i, dir) => (dir > 0 ? i.noOvertake.forward : i.noOvertake.backward);
@@ -1176,8 +1241,9 @@ function transitionItems(corr, ctx, out) {
   for (const p of corr.pieces) {
     if (!p.way) continue;
     const info = ctx.memo.wayInfo(p.way);
-    const limit = roadLimit(p.way, vehicle, p.dir, ctx.now);
-    const acc = access(p.way, info);
+    const now = timeAt(ctx, p.s0); // lúc lái: giờ hiện tại; xét dọc tuyến: giờ dự kiến tới đầu đoạn đường này
+    const limit = roadLimit(p.way, vehicle, p.dir, now);
+    const acc = access(p.way, info, now);
     if (prev && p.s0 > 0) {
       const coord = pointOn(corr, p.s0);
       const add = (kind, data, extra) => {
@@ -1191,7 +1257,9 @@ function transitionItems(corr, ctx, out) {
         if (limit != null && limit !== lastLimit) add('speedChange', { n: limit });
         if (info.roundabout && !prevInfo.roundabout) add('roundabout');
         if (info.tunnel && !prevInfo.tunnel) add('tunnel');
-        if (acc.no && !prevAccess.no) add('noAccess', { vehicle, all: acc.all, timed: acc.timed });
+        // Đường trước đó xét cùng giờ với đường này (như lúc lái: cả hành lang cùng một giờ).
+        const before = ctx.nowAt ? access(prev.way, prevInfo, now) : prevAccess;
+        if (acc.no && !before.no) add('noAccess', { vehicle, all: acc.all, timed: acc.timed });
         if (!moto) {
           const d = dims(info, p.dir);
           const pd = dims(prevInfo, prev.dir);
@@ -1318,29 +1386,41 @@ function restrictionItems(corr, roads, ctx, out) {
   const groups = new Map();
   const done = new Set();
   for (const p of corr.pieces) {
-    if (!p.way || done.has(p.way.id)) continue;
+    if (!p.way) continue;
+    // Xét dọc cả tuyến (ctx.passes): tuyến có thể đi lại đúng đường "from" lần nữa (vòng lại), xét ở mọi lần.
+    if (!ctx.passes && done.has(p.way.id)) continue;
     done.add(p.way.id);
     for (const r of roads.restrictionsFrom(p.way.id)) {
-      const loc = locate(corr, r.via);
-      if (!loc || loc.s < 0 || loc.d > VIA_LATERAL) continue;
-      // Nút "via" phải ở cuối đoạn đường "from" theo chiều đang đi.
-      const toEnd = Math.abs(loc.s - p.s1);
-      if (toEnd > VIA_TO_END || toEnd > Math.abs(loc.s - p.s0)) continue;
-      const eff = effectiveRestriction(r.tags || {}, ctx.vehicle, ctx.now);
-      if (!eff) continue;
-      const key = vertexKey(r.via);
-      let g = groups.get(key);
-      if (!g) groups.set(key, (g = { s: loc.s, coord: r.via, bans: new Set(), only: null, timed: false }));
-      if (eff.type === 'ban') g.bans.add(eff.turn);
-      else if (!g.only) g.only = eff.turn;
-      if (eff.timed) g.timed = true;
+      const locs = ctx.passes ? locatePasses(corr, r.via, VIA_LATERAL) : [locate(corr, r.via)];
+      for (const loc of locs) {
+        if (!loc || loc.s < 0 || loc.d > VIA_LATERAL) continue;
+        // Nút "via" phải ở cuối đoạn đường "from" theo chiều đang đi.
+        const toEnd = Math.abs(loc.s - p.s1);
+        if (toEnd > VIA_TO_END || toEnd > Math.abs(loc.s - p.s0)) continue;
+        restrictionAt(groups, r, loc, ctx);
+      }
     }
   }
-  for (const [key, g] of groups) {
+  for (const [, g] of groups) {
     const f = derived('turn', { bans: g.bans, only: g.only, timed: g.timed });
     // Lệnh cấm thuộc đúng nút "via" của nó: hai nút khác nhau không bao giờ coi là một biển.
-    if (f && categoryEnabled(f.cat, ctx.settings)) out.push(makeItem(`r${key}`, f, g.s, g.coord, { junction: key }));
+    if (f && categoryEnabled(f.cat, ctx.settings)) out.push(makeItem(`r${g.key}`, f, g.s, g.coord, { junction: g.key, rels: g.rels }));
   }
+}
+
+/** Gom một lệnh cấm rẽ vào nhóm của nút "via" (mỗi lần đi qua nút một nhóm khi xét dọc cả tuyến). */
+function restrictionAt(groups, r, loc, ctx) {
+  const eff = effectiveRestriction(r.tags || {}, ctx.vehicle, timeAt(ctx, loc.s));
+  if (!eff) return;
+  const key = vertexKey(r.via);
+  const gk = ctx.passes ? `${key}@${Math.round(loc.s / 10)}` : key;
+  let g = groups.get(gk);
+  if (!g) groups.set(gk, (g = { key, s: loc.s, coord: r.via, bans: new Set(), only: null, timed: false, rels: [] }));
+  if (eff.type === 'ban') g.bans.add(eff.turn);
+  else if (!g.only) g.only = eff.turn;
+  if (eff.timed) g.timed = true;
+  // Đường "to" và các đường "via" của lệnh cấm: chỉ để xem tuyến dẫn đường có đi đúng vào chỗ cấm không (routeWindowItems).
+  g.rels.push({ type: eff.type, to: r.to, viaWays: Array.isArray(r.viaWays) ? r.viaWays : [] });
 }
 
 // ---- Giờ áp dụng ----
@@ -1720,6 +1800,101 @@ export function mapItems(corr, roads, { vehicle = 'car', now = new Date() } = {}
   return raw
     .filter((it) => it.distance >= 0)
     .map(({ key, kind, code, value, dup, distance: d, coord }) => ({ key, kind, code, value, dup, distance: d, coord }));
+}
+
+/**
+ * Tuyến có đi đúng vào chỗ bị cấm ở nút "via" (vị trí s trên hành lang) không: các đường tuyến đi sau nút đó trùng
+ * "via" rồi "to" của một lệnh cấm, hay khác hướng duy nhất được đi. true / false; null khi hành lang hết trước khi biết.
+ */
+function turnAgainst(pieces, s, rels) {
+  const seq = [];
+  for (const p of pieces) {
+    if (p.s1 <= s + 1 || !p.way) continue;
+    if (seq[seq.length - 1] !== p.way.id) seq.push(p.way.id);
+    if (seq.length >= MAX_PIECES) break;
+  }
+  if (!seq.length) return null;
+  const startsWith = (ids) => ids.every((id, i) => seq[i] === id);
+  let unknown = false;
+  for (const r of rels) {
+    const path = [...r.viaWays, r.to];
+    if (seq.length < path.length && path.slice(0, seq.length).every((id, i) => seq[i] === id)) {
+      unknown = true; // hành lang hết giữa chừng các đường "via"
+      continue;
+    }
+    if (r.type === 'ban' && startsWith(path)) return true;
+    if (r.type === 'only' && !startsWith(path) && seq[0] !== (r.viaWays[0] ?? r.to)) return true;
+  }
+  return unknown ? null : false;
+}
+
+/**
+ * Các mục bản đồ trên một đoạn tuyến [s0, s0 + length] (m tính từ đầu tuyến), xét đúng như lúc xe đang dẫn đường đi
+ * qua đó: cùng hành lang theo tuyến (mẫu 20 m tính từ đầu tuyến, chiều đi theo hướng tuyến), cùng các bước lọc chiều
+ * đi, bên đường, nút giao phía trước, đường một chiều theo loại xe, cấm rẽ chỉ ở nút giao tuyến đi qua; theo đúng các
+ * nhóm biển người dùng đang bật (settings). Không có chỗ ngoặt (suy đoán từ hình dạng đường) và biển do camera ghi nhận.
+ * Dùng cho "Biển báo trên tuyến" (js/routescan.js). Khác hành lang lúc lái ở hai chỗ, vì đoạn dài hơn nhiều:
+ * - đoạn tuyến đi qua cùng một chỗ nhiều lần (quay đầu, đi vòng) thì mỗi lần đi qua được xét riêng (locatePasses), như
+ *   khi xe tới chỗ đó ở lần ấy; một khoá có thể có nhiều mục, mỗi lần đi qua một mục;
+ * - nowAt(s) (s tính từ đầu tuyến) cho giờ dự kiến xe tới từng chỗ: luật theo giờ xét theo giờ đó (không có thì now).
+ * @returns { items: [{ key, kind, code, title, say, cat, art, value, derived, note, coord, dup, junction, s }],
+ *            pieces: [{ s0, s1, wayId, dir, limit }] } (s tính từ đầu tuyến; limit: km/h hoặc null)
+ */
+export function routeWindowItems(route, roads, s0, { length = LENGTH, vehicle = 'car', settings = null, now = new Date(), nowAt = null } = {}) {
+  if (!route || !roads || !Array.isArray(route.coords) || !route.cum || route.cum.length !== route.coords.length) return { items: [], pieces: [] };
+  const v = vehicle === 'moto' ? 'moto' : 'car';
+  const corr = navCorridor({ route, s: s0 }, roads, v, length, true);
+  if (corr.coords.length < 2) return { items: [], pieces: [] };
+  const memo = new Memo();
+  const ctx = {
+    settings,
+    vehicle: v,
+    now,
+    nav: null,
+    speed: 0,
+    minspeedHere: null,
+    memo,
+    wayIds: new Set(corr.pieces.filter((p) => p.way).map((p) => p.way.id)),
+    junctions: junctionsOn(corr, roads, memo),
+    curveKey: () => null,
+    learned: null,
+    formatDay: dayDate,
+    passes: true,
+    passStart: s0 <= 0 ? 0 : -Infinity, // đoạn bắt đầu ở đầu tuyến: xe không ở trước đó (shadowed)
+    nowAt: typeof nowAt === 'function' ? (rel) => nowAt(s0 + rel) : null,
+  };
+  const raw = [];
+  featItems(corr, roads, ctx, raw);
+  transitionItems(corr, ctx, raw);
+  restrictionItems(corr, roads, ctx, raw);
+  // Như SignEngine.#collect: một khoá một mục (mục gần nhất), nhưng ở mỗi lần đi qua (hai mục cùng khoá cách nhau quá
+  // PASS_SAME m dọc tuyến là hai lần đi qua), kèm nút giao gần đó.
+  const byKey = new Map();
+  for (const it of raw.filter((x) => x.distance >= 0).sort((a, b) => a.distance - b.distance)) {
+    const list = byKey.get(it.key);
+    if (!list) byKey.set(it.key, [it]);
+    else if (!list.some((o) => Math.abs(o.distance - it.distance) <= PASS_SAME)) list.push(it);
+  }
+  const items = [...byKey.values()].flat().map((it) => {
+    const out = {
+      ...publicItem(it),
+      dup: it.dup,
+      junction: it.junction ?? junctionNear(ctx.junctions, it.distance),
+      s: s0 + it.distance,
+    };
+    const against = it.rels ? turnAgainst(corr.pieces, it.distance, it.rels) : null;
+    if (against != null) out.turnAgainst = against;
+    return out;
+  });
+  items.sort((a, b) => a.s - b.s);
+  const pieces = corr.pieces.map((p) => ({
+    s0: s0 + p.s0,
+    s1: s0 + p.s1,
+    wayId: p.way ? p.way.id : null,
+    dir: p.dir,
+    limit: p.way ? roadLimit(p.way, v, p.dir, timeAt(ctx, p.s0)) : null,
+  }));
+  return { items, pieces };
 }
 
 // ---------------------------------------------------------------------------------------------
